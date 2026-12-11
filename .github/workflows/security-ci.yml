@@ -2,17 +2,37 @@ name: 🛡️ Enterprise AppSec & Security Quality Gate
 
 on:
   push:
-    branches: [ main, feature/** ]
+    branches: [ main, feature/**, security/** ]
   pull_request:
     branches: [ main ]
   schedule:
     - cron: '0 2 * * 1' # Weekly security audit on Mondays at 2:00 AM UTC
 
+# Least-privilege: the default GITHUB_TOKEN gets read-only unless a job widens it.
+permissions:
+  contents: read
+
 jobs:
+  secret-scan:
+    name: 🔑 Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 📥 Checkout Code (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole history, not just the tip
+      - name: 🔎 Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
   security-audit:
     name: 🔒 OWASP Top 10 & Multi-Vector Security Scan
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: read
 
     steps:
       - name: 📥 Checkout Code
@@ -39,6 +59,25 @@ jobs:
         run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js
         env:
           TARGET_URL: ${{ secrets.TARGET_URL || 'https://dev.hercules.works' }}
+
+      - name: 🔐 Run Authenticated AppSec Suite (BOLA / Auth / Payment / XSS / LLM / Logic)
+        run: >-
+          npx playwright test
+          tests/security/AccessControlMultiTenant.spec.js
+          tests/security/AuthOtpAndEnumeration.spec.js
+          tests/security/PaymentIntegrity.spec.js
+          tests/security/StoredXssAndLlm.spec.js
+          tests/security/BusinessLogicAbuse.spec.js
+        env:
+          TARGET_URL: ${{ secrets.TARGET_URL || 'https://dev.hercules.works' }}
+          # Tests SKIP (not pass) when these are unset. Provide disposable test accounts only.
+          TENANT_A_STATE: ${{ secrets.TENANT_A_STATE }}
+          TENANT_B_STATE: ${{ secrets.TENANT_B_STATE }}
+          TENANT_A_TOKEN: ${{ secrets.TENANT_A_TOKEN }}
+          TENANT_A_SURVEY_ID: ${{ secrets.TENANT_A_SURVEY_ID }}
+          KNOWN_EXISTING_EMAIL: ${{ secrets.KNOWN_EXISTING_EMAIL }}
+          MAILOSAUR_DOMAIN: ${{ secrets.MAILOSAUR_DOMAIN }}
+          PAYMENT_WEBHOOK_PATH: ${{ secrets.PAYMENT_WEBHOOK_PATH }}
 
       - name: 📊 Upload Interactive Security HTML Report
         uses: actions/upload-artifact@v4

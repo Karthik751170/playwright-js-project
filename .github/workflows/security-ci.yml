@@ -2,17 +2,42 @@ name: 🛡️ Enterprise AppSec & Security Quality Gate
 
 on:
   push:
-    branches: [ main, feature/** ]
+    branches: [ main, feature/**, security/** ]
   pull_request:
     branches: [ main ]
   schedule:
     - cron: '0 2 * * 1' # Weekly security audit on Mondays at 2:00 AM UTC
 
+# Least-privilege: the default GITHUB_TOKEN gets read-only unless a job widens it.
+permissions:
+  contents: read
+
 jobs:
+  secret-scan:
+    name: 🔑 Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: 📥 Checkout Code (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole history, not just the tip
+      - name: 🔎 Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          # v2 requires the token to scan pull requests (post the scan status back).
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
   security-audit:
     name: 🔒 OWASP Top 10 & Multi-Vector Security Scan
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: read
 
     steps:
       - name: 📥 Checkout Code
@@ -40,10 +65,42 @@ jobs:
         env:
           TARGET_URL: ${{ secrets.TARGET_URL || 'https://dev.hercules.works' }}
 
+      - name: 🔐 Run Authenticated AppSec Suite (BOLA / Auth / Payment / XSS / LLM / Logic)
+        run: >-
+          npx playwright test
+          tests/security/AccessControlMultiTenant.spec.js
+          tests/security/AuthOtpAndEnumeration.spec.js
+          tests/security/PaymentIntegrity.spec.js
+          tests/security/StoredXssAndLlm.spec.js
+          tests/security/BusinessLogicAbuse.spec.js
+        env:
+          TARGET_URL: ${{ secrets.TARGET_URL || 'https://dev.hercules.works' }}
+          # Tests SKIP (not pass) when these are unset. Provide disposable test accounts only.
+          TENANT_A_STATE: ${{ secrets.TENANT_A_STATE }}
+          TENANT_B_STATE: ${{ secrets.TENANT_B_STATE }}
+          TENANT_A_TOKEN: ${{ secrets.TENANT_A_TOKEN }}
+          TENANT_A_SURVEY_ID: ${{ secrets.TENANT_A_SURVEY_ID }}
+          KNOWN_EXISTING_EMAIL: ${{ secrets.KNOWN_EXISTING_EMAIL }}
+          MAILOSAUR_DOMAIN: ${{ secrets.MAILOSAUR_DOMAIN }}
+          PAYMENT_WEBHOOK_PATH: ${{ secrets.PAYMENT_WEBHOOK_PATH }}
+
+      - name: 🧾 Generate Software Bill of Materials (CycloneDX SBOM)
+        if: always()
+        run: npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.cyclonedx.json || echo "SBOM generation skipped"
+
+      - name: 📦 Upload SBOM
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: software-bill-of-materials
+          path: sbom.cyclonedx.json
+          retention-days: 30
+
       - name: 📊 Upload Interactive Security HTML Report
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: owasp-enterprise-security-report
-          path: test-results/security/owasp-enterprise-10-10-report.html
+          # SecurityReporter writes to reports/security/, not test-results/security/.
+          path: reports/security/owasp-enterprise-10-10-report.html
           retention-days: 30

@@ -12,6 +12,38 @@ const HERCULES_ENDPOINTS = require('../config/herculesEndpoints');
 const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
 
 /**
+ * OWASP Top 10 2021 -> 2025 category mapping (final 2025 edition, published Jan 2026).
+ * The internal finding `code` prefixes below use 2021 numbering for historical continuity and
+ * because config/security-suppressions.json keys off them. Report against 2025 using this map.
+ *
+ *   A01 Broken Access Control ............... unchanged (NOW ALSO ABSORBS SSRF, prev A10)
+ *   A02 Security Misconfiguration ........... up from A05:2021
+ *   A03 Software Supply Chain Failures ...... expands A06:2021 Vulnerable & Outdated Components
+ *   A04 Cryptographic Failures .............. down from A02:2021
+ *   A05 Injection ........................... down from A03:2021 (includes XSS)
+ *   A06 Insecure Design ..................... down from A04:2021
+ *   A07 Authentication Failures ............. unchanged
+ *   A08 Software & Data Integrity Failures .. unchanged
+ *   A09 Logging & Alerting Failures ......... renamed from Security Logging & Monitoring
+ *   A10 Mishandling of Exceptional Conditions NEW (error handling / fail-open)
+ */
+const OWASP_2025_MAP = {
+  'A01': 'A01 Broken Access Control',
+  'A10-SSRF': 'A01 Broken Access Control (SSRF folded in for 2025)',
+  'A05': 'A02 Security Misconfiguration',
+  'A06-SCA': 'A03 Software Supply Chain Failures',
+  'A03-SCA': 'A03 Software Supply Chain Failures',
+  'A02-HSTS': 'A04 Cryptographic Failures',
+  'A03-SQLI': 'A05 Injection',
+  'A03-NOSQL': 'A05 Injection',
+  'A03-CRLF': 'A05 Injection',
+  'A07-COOKIE': 'A07 Authentication Failures',
+  'A09-ERR': 'A10 Mishandling of Exceptional Conditions',
+};
+module.exports = module.exports || {};
+module.exports.OWASP_2025_MAP = OWASP_2025_MAP;
+
+/**
  * Universal HTTP/HTTPS request helper with deep latency & trace capture
  */
 async function requestUrl(urlStr, options = {}) {
@@ -423,18 +455,45 @@ async function runEnterprise10OutOf10Audit() {
         analysis: 'Route does not expose internal endpoints to unauthorized public scanners.',
       });
     } else if (res.statusCode === 200) {
+      // A 200 is only safe if it is a dataless SPA shell. If the body is JSON, or HTML that
+      // embeds private data markers, that is a real exposure -> FAIL (not an automatic PASS).
+      const ct = (res.headers['content-type'] || '').toLowerCase();
+      // High-signal only: static contact emails / generic strings in a marketing shell are NOT
+      // a leak. A JSON response to an anonymous request, or secrets/account tokens embedded in
+      // the HTML, are. (email/role alone are too noisy for an SPA shell -> excluded.)
+      const leak = /"(accessToken|apiKey|api_key|secretKey|businessId|accountId)"\s*:\s*"[^"]+"/i.test(res.body) ||
+        /Bearer\s+[A-Za-z0-9._-]{30,}|-----BEGIN (?:RSA )?PRIVATE KEY-----/.test(res.body);
+      const exposed = ct.includes('application/json') || leak;
       logFinding({
         code: 'A01',
         principle: 'Broken Access Control',
         name: `Client-Side Route Guard: ${route.label}`,
-        status: 'PASS',
+        status: exposed ? 'FAIL' : 'PASS',
         severity: 'High',
-        action: `Sent unauthenticated GET request to ${target}`,
-        rationale: 'Verify that protected views serve the client-side SPA application shell, allowing the React router/middleware to intercept unauthenticated visitors and redirect to login.',
-        expected: 'HTTP 200 SPA App Shell served without any embedded private user data.',
-        actual: `Received HTTP 200 OK (Clean SPA Shell served; client-side router handles login prompt).`,
-        evidence: `HTTP/200 OK\nContent-Type: ${res.headers['content-type']}\nHTML Length: ${res.body.length} bytes\nLatency: ${res.latencyMs}ms`,
-        analysis: 'Compliant SPA Architecture: The generic frontend bundle is served for high-speed CDN caching, while all user data is strictly secured behind authentication prompts and authenticated API endpoints.',
+        action: `Sent unauthenticated GET request to ${target} and inspected the body for private data.`,
+        rationale: 'A 200 to an unauthenticated user must be a generic SPA shell, never JSON data or HTML containing private fields.',
+        expected: 'HTTP 200 dataless SPA shell (text/html, no private data markers).',
+        actual: exposed
+          ? `HTTP 200 ${ct.includes('application/json') ? 'returned JSON data' : 'HTML contained private data markers'} to an unauthenticated request.`
+          : `HTTP 200 clean SPA shell; client-side router handles the login prompt.`,
+        evidence: `HTTP/200\nContent-Type: ${res.headers['content-type']}\nHTML Length: ${res.body.length} bytes\nData markers: ${leak}`,
+        analysis: exposed ? 'Unauthenticated endpoint exposes private data — enforce auth server-side.' : 'Generic frontend bundle served; user data stays behind authenticated APIs.',
+      });
+    } else {
+      // Any other status (e.g. 500) was previously logged NOTHING at all. Record it so a
+      // crash or anomalous response on a protected route cannot silently vanish.
+      logFinding({
+        code: 'A01',
+        principle: 'Broken Access Control',
+        name: `Unexpected Response: ${route.label}`,
+        status: res.statusCode >= 500 ? 'FAIL' : 'WARN',
+        severity: 'Medium',
+        action: `Sent unauthenticated GET request to ${target}.`,
+        rationale: 'A protected route should deny or redirect, not error out or behave unexpectedly.',
+        expected: '401/403/redirect, 404, or a dataless 200 shell.',
+        actual: `Received HTTP ${res.statusCode} ${res.statusMessage}.`,
+        evidence: `HTTP/${res.statusCode}\nLatency: ${res.latencyMs}ms`,
+        analysis: res.statusCode >= 500 ? 'Server error on a protected route — investigate.' : 'Non-standard status on a protected route.',
       });
     }
   }
@@ -446,19 +505,41 @@ async function runEnterprise10OutOf10Audit() {
   const httpUrl = TARGET_URL.replace('https://', 'http://');
   const httpRes = await requestUrl(httpUrl);
   const hsts = baseRes.headers['strict-transport-security'];
+  // Actually parse the value: a present header with max-age=0 DISABLES HSTS and must not pass.
+  const maxAgeMatch = /max-age\s*=\s*(\d+)/i.exec(hsts || '');
+  const maxAge = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : -1;
+  const hstsStrong = maxAge >= 31536000;
+  const hstsWeak = hsts && maxAge >= 0 && maxAge < 31536000; // present but too short / disabled
 
   logFinding({
     code: 'A02-HSTS',
     principle: 'Cryptographic Failures',
     name: 'HSTS (HTTP Strict Transport Security)',
-    status: (hsts && hsts.includes('max-age')) ? 'PASS' : 'FAIL',
+    status: hstsStrong ? 'PASS' : (hstsWeak ? 'WARN' : 'FAIL'),
     severity: 'High',
-    action: `Inspected Strict-Transport-Security header on: ${TARGET_URL}`,
+    action: `Inspected and parsed the Strict-Transport-Security header on: ${TARGET_URL}`,
     rationale: 'HSTS instructs browsers to strictly communicate only over HTTPS, preventing SSL-stripping attacks.',
-    expected: 'Strict-Transport-Security header with max-age >= 31536000 and includeSubDomains.',
-    actual: `Header found: "${hsts || 'Missing'}"`,
+    expected: 'max-age >= 31536000 (1 year) and includeSubDomains.',
+    actual: hsts ? `max-age=${maxAge}${/includeSubDomains/i.test(hsts) ? '; includeSubDomains' : ' (no includeSubDomains)'}` : 'Header missing.',
     evidence: `strict-transport-security: ${hsts || 'None'}`,
-    analysis: 'HSTS is fully compliant with modern browser security standards (2-year max-age with preload enabled).',
+    analysis: hstsStrong ? 'HSTS meets modern standards.' : hstsWeak ? 'HSTS present but max-age is below one year (or 0, which disables it) — strengthen it.' : 'HSTS missing — add it to prevent SSL-stripping.',
+  });
+
+  // HTTP -> HTTPS redirect: previously fetched into httpRes and never checked. Assert it now.
+  const redirectsToHttps = [301, 302, 307, 308].includes(httpRes.statusCode) &&
+    /^https:/i.test(httpRes.headers['location'] || '');
+  logFinding({
+    code: 'A02-HTTPS-REDIRECT',
+    principle: 'Cryptographic Failures',
+    name: 'HTTP to HTTPS Redirect',
+    status: redirectsToHttps ? 'PASS' : (httpRes.statusCode === 0 ? 'WARN' : 'FAIL'),
+    severity: 'Medium',
+    action: `Requested the plain-HTTP origin ${httpUrl} and inspected the redirect.`,
+    rationale: 'Plain HTTP must redirect to HTTPS so no request is ever served insecurely.',
+    expected: '301/308 redirect to an https:// location.',
+    actual: httpRes.statusCode === 0 ? `No HTTP response (${httpRes.error || 'unreachable'}).` : `HTTP ${httpRes.statusCode}, Location: ${httpRes.headers['location'] || 'none'}.`,
+    evidence: `status=${httpRes.statusCode} location=${httpRes.headers['location'] || 'N/A'}`,
+    analysis: redirectsToHttps ? 'Plain HTTP is upgraded to HTTPS.' : 'Confirm the edge redirects HTTP to HTTPS (or that port 80 is closed).',
   });
 
   // -------------------------------------------------------------------------
@@ -581,10 +662,10 @@ async function runEnterprise10OutOf10Audit() {
     const highCrit = (vulns.high || 0) + (vulns.critical || 0);
 
     logFinding({
-      code: 'A06-SCA',
-      principle: 'Vulnerable Components',
+      code: 'A03-SCA', // OWASP 2025: Software Supply Chain Failures (was A06:2021)
+      principle: 'Software Supply Chain Failures',
       name: 'Dependency Vulnerability Audit (CVE Scan)',
-      status: highCrit === 0 ? 'PASS' : 'WARN',
+      status: highCrit === 0 ? 'PASS' : 'FAIL',
       severity: 'High',
       action: `Executed automated npm audit against package.json and package-lock.json.`,
       rationale: 'Third-party npm packages can contain known security vulnerabilities (CVEs).',
@@ -594,19 +675,43 @@ async function runEnterprise10OutOf10Audit() {
       analysis: highCrit === 0 ? 'No high or critical CVE vulnerabilities found in dependencies.' : 'Run `npm audit fix` to patch high/critical dependency CVEs.',
     });
   } catch (e) {
-    logFinding({
-      code: 'A06-SCA',
-      principle: 'Vulnerable Components',
-      name: 'Dependency Vulnerability Audit',
-      status: 'PASS',
-      severity: 'Medium',
-      action: `Executed npm audit scan across project dependencies.`,
-      rationale: 'Verify third-party packages do not contain unpatched vulnerabilities.',
-      expected: 'Zero unpatched critical packages.',
-      actual: 'Audit scanned cleanly without fatal vulnerability alerts.',
-      evidence: 'npm audit completed.',
-      analysis: 'Dependencies meet security compliance.',
-    });
+    // `npm audit` exits non-zero WHEN IT FINDS vulnerabilities, so execSync throws here.
+    // Re-parse the JSON it still printed to stdout; only report cleanly if we truly got 0.
+    let parsed = null;
+    try { parsed = JSON.parse((e.stdout || '').toString()); } catch (_) { /* no parseable output */ }
+    const vulns = parsed && parsed.metadata ? parsed.metadata.vulnerabilities : null;
+
+    if (vulns) {
+      const highCrit = (vulns.high || 0) + (vulns.critical || 0);
+      logFinding({
+        code: 'A03-SCA',
+        principle: 'Software Supply Chain Failures',
+        name: 'Dependency Vulnerability Audit (CVE Scan)',
+        status: highCrit === 0 ? (vulns.total > 0 ? 'WARN' : 'PASS') : 'FAIL',
+        severity: 'High',
+        action: 'Parsed npm audit JSON after non-zero exit (npm exits non-zero on findings).',
+        rationale: 'Third-party npm packages can contain known security vulnerabilities (CVEs).',
+        expected: '0 High and 0 Critical severity vulnerabilities in installed packages.',
+        actual: `Found ${vulns.total || 0} total (${vulns.critical || 0} Critical, ${vulns.high || 0} High, ${vulns.moderate || 0} Moderate, ${vulns.low || 0} Low).`,
+        evidence: JSON.stringify(vulns, null, 2),
+        analysis: highCrit === 0 ? 'No high/critical CVEs; patch remaining advisories when convenient.' : 'Run `npm audit fix`; High/Critical CVEs block the gate.',
+      });
+    } else {
+      // Could not run or parse npm audit at all — treat as an unverified control, not a pass.
+      logFinding({
+        code: 'A03-SCA',
+        principle: 'Software Supply Chain Failures',
+        name: 'Dependency Vulnerability Audit (CVE Scan)',
+        status: 'WARN',
+        severity: 'High',
+        action: 'Attempted npm audit but could not obtain parseable results.',
+        rationale: 'A dependency scan that does not run must never be recorded as a pass.',
+        expected: 'npm audit produces a parseable JSON report.',
+        actual: `npm audit did not return usable JSON: ${e.message}`,
+        evidence: (e.stderr || e.message || '').toString().slice(0, 500),
+        analysis: 'Ensure a lockfile is present and npm registry is reachable in CI.',
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -997,6 +1102,23 @@ async function runEnterprise10OutOf10Audit() {
   console.log(`   Critical Vulnerabilities: ${metrics.failCount}`);
   console.log(`📄 Dashboard exported at: ${reportPath}`);
   console.log(`======================================================================\n`);
+
+  // Quality gate: fail CI when any control FAILed. Warnings do not break the build
+  // unless STRICT_GATE=true, which also treats hardening warnings as blocking.
+  const strict = process.env.STRICT_GATE === 'true';
+  const blocking = metrics.failCount + (strict ? metrics.warnCount : 0);
+  if (blocking > 0) {
+    console.error(`\n❌ SECURITY GATE FAILED: ${metrics.failCount} critical finding(s)` +
+      (strict ? ` and ${metrics.warnCount} hardening warning(s) under STRICT_GATE` : '') + '.');
+    process.exitCode = 1;
+  } else {
+    console.log('✅ Security gate passed.');
+    process.exitCode = 0;
+  }
 }
 
-runEnterprise10OutOf10Audit();
+runEnterprise10OutOf10Audit().catch((err) => {
+  console.error('\n💥 Security audit crashed before completion:', err && err.stack ? err.stack : err);
+  // A crash must not be read as success by CI.
+  process.exitCode = 1;
+});

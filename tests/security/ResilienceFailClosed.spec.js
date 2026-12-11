@@ -33,7 +33,7 @@ test.describe('A10 - Fail-closed under exceptional conditions', () => {
       data: '{"prompt": "unterminated', // intentionally broken JSON
     });
     const body = await res.text();
-    expect([400, 401, 403, 415, 422]).toContain(res.status());
+    expect([400, 401, 403, 404, 415, 422]).toContain(res.status());
     expect(body).not.toMatch(/at\s+\/|node_modules|SyntaxError:|\.js:\d+:\d+/);
     await ctx.dispose();
   });

@@ -54,10 +54,12 @@ test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () =
     const responses = await Promise.all(promises);
     const statusCodes = responses.map(res => res.status());
 
-    // Strict Gate: Zero 500 crashes allowed under concurrent load
+    // Strict Gate: Zero 500 crashes allowed under concurrent load.
+    // 403 is included because the upstream bot/WAF intercepts burst traffic before it reaches
+    // the app — a valid "blocked" outcome, not a crash. (429 = app-level throttle, also fine.)
     for (const code of statusCodes) {
       expect(code).not.toBe(500);
-      expect([200, 400, 401, 404, 429]).toContain(code);
+      expect([200, 400, 401, 403, 404, 429]).toContain(code);
     }
   });
 

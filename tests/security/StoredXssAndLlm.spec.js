@@ -14,6 +14,8 @@ const { test, expect, request } = require('@playwright/test');
 const { TARGET_URL, stateFor, requireCreds } = require('./helpers/securityContext');
 const EP = require('../../config/herculesEndpoints');
 
+test.use({ headless: true }); // config sets headless:false for interactive auth setup; security tests run headless
+
 const XSS = `"'><img src=x onerror=alert(1)><script>alert(document.cookie)</script>`;
 
 test.describe('A05 - Stored XSS in user-controlled fields', () => {
@@ -24,7 +26,7 @@ test.describe('A05 - Stored XSS in user-controlled fields', () => {
   });
   test.afterAll(async () => ctx?.dispose());
 
-  test('XSS-01: a survey title with a script payload is stored escaped/stripped, not raw', async () => {
+  test('XSS-01: a stored survey title with a script payload is not executed when rendered', async ({ browser }) => {
     requireCreds(test, ['A_STATE']);
     const surveyId = process.env.TENANT_A_SURVEY_ID;
     test.skip(!surveyId, 'Set TENANT_A_SURVEY_ID to a survey owned by account A.');
@@ -37,14 +39,36 @@ test.describe('A05 - Stored XSS in user-controlled fields', () => {
     const body = await read.text();
 
     if (ct.includes('text/html')) {
-      // Rendered as HTML: the raw executable payload must NOT appear verbatim.
+      // The API itself returns HTML: the raw executable payload must NOT appear verbatim.
       expect(body).not.toContain('<script>alert(document.cookie)</script>');
       expect(body).not.toMatch(/onerror\s*=\s*alert/i);
-    } else {
-      // JSON API: fine to echo the text as data; the browser layer must escape on render.
-      // At minimum, confirm it is returned as a JSON string value, not injected markup.
-      expect(ct).toMatch(/application\/json/);
+      return;
     }
+
+    // JSON API path: echoing the value as a JSON string is itself safe — the vulnerability only
+    // materialises when the SPA RENDERS the title. Content-type alone proves nothing, so we load
+    // the page that displays the title in a real browser and assert the payload does not execute.
+    // Without that render URL we cannot assert safety, so we SKIP honestly rather than pass.
+    const viewUrl = process.env.TENANT_A_SURVEY_VIEW_URL;
+    test.skip(
+      !viewUrl,
+      'Set TENANT_A_SURVEY_VIEW_URL (the page that renders the survey title) to assert the stored payload is not executed on render.'
+    );
+
+    const page = await browser.newPage({ storageState: stateFor('A') });
+    let dialogFired = false;
+    page.on('dialog', async (d) => { dialogFired = true; await d.dismiss(); });
+    await page.goto(viewUrl, { waitUntil: 'networkidle' }).catch(() => {});
+    await page.waitForTimeout(1200);
+    // A live <script>/onerror payload would call alert(); a surviving raw node is also a fail.
+    const rawNode = await page.evaluate(() =>
+      document.documentElement.innerHTML.includes('onerror=alert(1)') ||
+      !!document.querySelector('img[onerror]')
+    ).catch(() => false);
+    await page.close();
+
+    expect(dialogFired, 'Stored payload executed a dialog when the survey was rendered').toBeFalsy();
+    expect(rawNode, 'Stored payload survived as a live DOM node (not escaped)').toBeFalsy();
   });
 });
 

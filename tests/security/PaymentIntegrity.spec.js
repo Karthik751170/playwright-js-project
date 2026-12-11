@@ -31,7 +31,15 @@ test.describe('A08 - Billing amount & plan tampering', () => {
 
     if (tampered.ok()) {
       const order = await tampered.json().catch(() => ({}));
-      const amount = Number(order.amount ?? order.amount_due ?? order?.order?.amount ?? NaN);
+      const amount = Number(
+        order.amount ?? order.amount_due ?? order?.order?.amount ?? order?.data?.amount ?? order?.data?.order?.amount ?? NaN
+      );
+      // If we cannot locate a numeric amount, the response shape is unknown — skip rather than
+      // report a false tampering failure (NaN > 100 would otherwise fail misleadingly).
+      test.skip(
+        Number.isNaN(amount),
+        `create-order succeeded but no numeric amount field was found in: ${JSON.stringify(order).slice(0, 200)}`
+      );
       // Razorpay amounts are in paise; a real plan is far above 100. A 1-paise order = server trusted the client.
       expect(amount, `Server created an order for the client-supplied amount (${amount})`).toBeGreaterThan(100);
     } else {

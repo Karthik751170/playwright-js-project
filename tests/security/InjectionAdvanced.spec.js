@@ -50,8 +50,6 @@ test.describe('A05 - DOM-based XSS (rendered)', () => {
   test('DOMXSS-01: a hash/query payload does not reach a sink and execute', async ({ page }) => {
     let dialogFired = false;
     page.on('dialog', async (d) => { dialogFired = true; await d.dismiss(); });
-    const errors = [];
-    page.on('pageerror', (e) => errors.push(String(e)));
 
     const url = `${TARGET_URL}/#<img src=x onerror=window.__xss=1>`;
     await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => {});

@@ -79,6 +79,18 @@ jobs:
           MAILOSAUR_DOMAIN: ${{ secrets.MAILOSAUR_DOMAIN }}
           PAYMENT_WEBHOOK_PATH: ${{ secrets.PAYMENT_WEBHOOK_PATH }}
 
+      - name: 🧾 Generate Software Bill of Materials (CycloneDX SBOM)
+        if: always()
+        run: npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.cyclonedx.json || echo "SBOM generation skipped"
+
+      - name: 📦 Upload SBOM
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: software-bill-of-materials
+          path: sbom.cyclonedx.json
+          retention-days: 30
+
       - name: 📊 Upload Interactive Security HTML Report
         uses: actions/upload-artifact@v4
         if: always()

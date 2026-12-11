@@ -34,6 +34,13 @@ test.describe('A07 - OTP resilience', () => {
     }
     await ctx.dispose();
 
+    // If every attempt is 403, an upstream WAF/bot wall is blocking us before the app sees the
+    // request — we cannot evaluate app-level rate limiting from here. Skip honestly, don't fail.
+    test.skip(
+      statuses.every((s) => s === 403),
+      'OTP endpoint is blocked upstream (403 bot/WAF protection) from this context; run from an allowlisted context to evaluate rate limiting.'
+    );
+
     const sawLockout = statuses.some((s) => s === 429 || s === 423);
     const allAccepted = statuses.every((s) => s === 200);
     expect(allAccepted, 'Wrong OTPs were accepted — verification is broken').toBeFalsy();

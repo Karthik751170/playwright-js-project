@@ -50,6 +50,12 @@ test.describe('A07 - Credential stuffing resilience', () => {
     }
     await ctx.dispose();
 
+    // All 403 => blocked upstream by WAF/bot protection; app-level throttling can't be judged here.
+    test.skip(
+      codes.every((c) => c === 403),
+      'Login endpoint is blocked upstream (403 bot/WAF protection) from this context; run from an allowlisted context to evaluate throttling.'
+    );
+
     const noneLoggedIn = codes.every((c) => c !== 200);
     const throttled = codes.some((c) => c === 429 || c === 423);
     expect(noneLoggedIn, 'A common password logged in').toBeTruthy();

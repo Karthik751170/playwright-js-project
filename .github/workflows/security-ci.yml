@@ -84,5 +84,6 @@ jobs:
         if: always()
         with:
           name: owasp-enterprise-security-report
-          path: test-results/security/owasp-enterprise-10-10-report.html
+          # SecurityReporter writes to reports/security/, not test-results/security/.
+          path: reports/security/owasp-enterprise-10-10-report.html
           retention-days: 30

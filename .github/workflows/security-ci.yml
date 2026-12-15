@@ -1,4 +1,4 @@
-name: 🛡️ Enterprise AppSec & Security Quality Gate
+name: 🛡️ AppSec Security Quality Gate
 
 on:
   push:
@@ -7,12 +7,38 @@ on:
     branches: [ main ]
   schedule:
     - cron: '0 2 * * 1' # Weekly security audit on Mondays at 2:00 AM UTC
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment (maps to config/hercules.config.js)'
+        type: choice
+        options: [ dev, preprod, production ]
+        default: dev
+      zap_active_scan:
+        description: 'Also run the ZAP ACTIVE scan (attack traffic). Never against production without written authorisation.'
+        type: boolean
+        default: false
+      allow_production_active_scan:
+        description: 'Authorise active probes against production for this run (requires an agreed test window).'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # Scheduled/push runs always use dev; manual runs use the selected environment.
+  ENV: ${{ github.event.inputs.environment || 'dev' }}
+  # Explicit override wins; otherwise the URL comes from config/hercules.config.js for ENV.
+  TARGET_URL: ${{ secrets.TARGET_URL }}
+  ALLOW_PRODUCTION_ACTIVE_SCAN: ${{ github.event.inputs.allow_production_active_scan == 'true' && 'true' || 'false' }}
+  SECURITY_GATE: any
 
 jobs:
-  security-audit:
-    name: 🔒 OWASP Top 10 & Multi-Vector Security Scan
+  custom-security-audit:
+    name: 🔒 Custom HTTP probe suite + API security gates
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: 📥 Checkout Code
@@ -30,20 +56,102 @@ jobs:
       - name: 🎭 Install Playwright Browsers
         run: npx playwright install chromium --with-deps
 
-      - name: 🚀 Run 16-Engine Master Security Audit (DAST + Transport + SQLi)
+      - name: 🧾 Record assessment provenance
+        run: |
+          {
+            echo "### Assessment provenance"
+            echo "- Environment: \`${ENV}\`"
+            echo "- Target: \`$(node -e "console.log(process.env.TARGET_URL || require('./config/hercules.config').baseUrl)")\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 🚀 Run custom security probe suite (fails on FAIL/ERROR findings)
         run: node scripts/fullSecuritySuite.js
-        env:
-          TARGET_URL: ${{ secrets.TARGET_URL || 'https://dev.hercules.works' }}
 
-      - name: 🛡️ Run Advanced API Security & Strict Gate Assertions
-        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js
-        env:
-          TARGET_URL: ${{ secrets.TARGET_URL || 'https://dev.hercules.works' }}
+      - name: 🛡️ Run Advanced API Security Gates
+        if: always()
+        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list
 
-      - name: 📊 Upload Interactive Security HTML Report
+      - name: 📊 Upload custom security report
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: owasp-enterprise-security-report
-          path: test-results/security/owasp-enterprise-10-10-report.html
+          name: custom-security-report
+          path: |
+            reports/security/owasp-enterprise-10-10-report.html
+            reports/security/security-summary.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  zap-scan:
+    name: 🕷️ OWASP ZAP scan (passive, optional active)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js v24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: 📦 Install Dependencies
+        run: npm ci
+
+      - name: 🎭 Install Playwright Browsers
+        run: npx playwright install chromium --with-deps
+
+      - name: 🔑 Generate per-run ZAP API key
+        run: |
+          KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::${KEY}"
+          echo "ZAP_API_KEY=${KEY}" >> "$GITHUB_ENV"
+
+      - name: 🕷️ Start ZAP daemon (pinned image, API key, loopback only)
+        run: npm run zap:start
+
+      - name: ⏳ Wait for ZAP to be ready
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:8080/JSON/core/view/version/?apikey=${ZAP_API_KEY}" > /tmp/zap-version.json; then
+              echo "ZAP ready: $(cat /tmp/zap-version.json)"
+              echo "- ZAP version: \`$(cat /tmp/zap-version.json)\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "ZAP did not become ready in time" >&2
+          docker logs zap || true
+          exit 1
+
+      - name: 🔍 ZAP passive scan
+        run: npm run test:security:passive
+        env:
+          ZAP_URL: http://127.0.0.1:8080
+          ZAP_PROXY_URL: http://127.0.0.1:8080
+
+      - name: 💥 ZAP active scan (manual opt-in only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.zap_active_scan == 'true'
+        run: npm run test:security:active
+        env:
+          ZAP_URL: http://127.0.0.1:8080
+          ZAP_PROXY_URL: http://127.0.0.1:8080
+
+      - name: 🧹 Stop ZAP
+        if: always()
+        run: npm run zap:stop
+
+      - name: 📊 Upload ZAP reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-security-reports
+          path: |
+            test-results/security/
+            playwright-report/security/
+          if-no-files-found: warn
           retention-days: 30

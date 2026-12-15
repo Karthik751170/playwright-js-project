@@ -18,7 +18,7 @@
     "discover:apis": "node scripts/discoverAllApis.js",
     "test:hercules-api": "node Hercules_API_Testing/runApiSuite.js",
     "test:network-monitor": "node Hercules_API_Testing/runLiveUiApiMonitor.js",
-    "zap:start": "docker run -d --name zap -p 8080:8080 ghcr.io/zaproxy/zaproxy:stable zap.sh -daemon -host 0.0.0.0 -port 8080 -config api.disablekey=true -config api.addrs.addr.name=.* -config api.addrs.addr.regex=true",
+    "zap:start": "docker run -d --name zap -p 127.0.0.1:8080:8080 ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c zap.sh -daemon -host 0.0.0.0 -port 8080 -config api.key=${ZAP_API_KEY:?Set ZAP_API_KEY before starting ZAP} -config api.addrs.addr.name='^(127\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.).*' -config api.addrs.addr.regex=true",
     "zap:stop": "docker stop zap 2>/dev/null && docker rm zap 2>/dev/null || true",
     "allure:generate": "allure generate allure-results --clean",
     "allure:open": "allure open allure-report",

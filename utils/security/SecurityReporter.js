@@ -28,34 +28,112 @@ class SecurityReporter {
     return [];
   }
 
+  /**
+   * A suppression applies only when:
+   *  - its code matches the finding,
+   *  - its `target` (if set) matches the origin being assessed,
+   *  - it has not passed `expiresAt`,
+   *  - the finding is WARN, or a FAIL whose severity is not High/Critical.
+   * High/Critical FAILs can never be silenced by configuration.
+   */
+  findApplicableSuppression(finding) {
+    if (finding.status !== 'WARN' && finding.status !== 'FAIL') return null;
+    if (finding.status === 'FAIL' && ['high', 'critical'].includes(String(finding.severity).toLowerCase())) return null;
+
+    let targetOrigin = null;
+    try { targetOrigin = new URL(this.targetUrl).origin; } catch (e) { /* leave null */ }
+    const now = Date.now();
+
+    return this.suppressions.find((s) => {
+      if (s.code !== finding.code) return false;
+      if (s.target) {
+        let suppressionOrigin = null;
+        try { suppressionOrigin = new URL(s.target).origin; } catch (e) { return false; }
+        if (suppressionOrigin !== targetOrigin) return false;
+      }
+      if (s.expiresAt) {
+        const expiry = Date.parse(s.expiresAt);
+        if (Number.isNaN(expiry) || expiry < now) return false;
+      }
+      return true;
+    }) || null;
+  }
+
   logFinding(finding) {
-    // Check if this finding is triaged in suppressions
-    const suppression = this.suppressions.find(s => s.code === finding.code);
-    if (suppression && finding.status !== 'PASS') {
+    const suppression = this.findApplicableSuppression(finding);
+    if (suppression) {
+      finding.originalStatus = finding.status;
       finding.status = 'SUPPRESSED';
       finding.suppressionReason = suppression.reason;
       finding.suppressionApprovedBy = suppression.approvedBy;
+      finding.suppressionType = suppression.status || 'ACCEPTED_RISK';
+      finding.suppressionExpiresAt = suppression.expiresAt;
     }
 
     this.records.push(finding);
 
-    const icons = { PASS: '✅', WARN: '⚠️ ', FAIL: '❌', SUPPRESSED: '🛡️' };
+    const icons = { PASS: '✅', WARN: '⚠️ ', FAIL: '❌', SUPPRESSED: '🛡️', ERROR: '🚫' };
     console.log(`  ${icons[finding.status] || '•'} [${finding.status}] ${finding.code} - ${finding.name}`);
   }
 
   getMetrics() {
-    const passCount = this.records.filter(r => r.status === 'PASS').length;
-    const warnCount = this.records.filter(r => r.status === 'WARN').length;
-    const failCount = this.records.filter(r => r.status === 'FAIL').length;
-    const suppressedCount = this.records.filter(r => r.status === 'SUPPRESSED').length;
+    const by = (s) => this.records.filter(r => r.status === s).length;
+    const passCount = by('PASS');
+    const warnCount = by('WARN');
+    const failCount = by('FAIL');
+    const suppressedCount = by('SUPPRESSED');
+    const errorCount = by('ERROR');
     const totalCount = this.records.length;
-    const complianceScore = totalCount > 0 ? Math.round(((passCount + suppressedCount) / totalCount) * 100) : 0;
+    const isHighOrCritical = (r) => ['high', 'critical'].includes(String(r.severity).toLowerCase());
+    const highCriticalFailCount = this.records.filter(r => r.status === 'FAIL' && isHighOrCritical(r)).length;
 
-    return { passCount, warnCount, failCount, suppressedCount, totalCount, complianceScore };
+    // Pass rate = controls that actually passed / all controls. Suppressed findings
+    // are NOT counted as passes; they are reported separately.
+    const passRate = totalCount > 0 ? Math.round((passCount / totalCount) * 1000) / 10 : 0;
+    // Coverage = controls that executed to a verdict (anything except ERROR).
+    const coverage = totalCount > 0 ? Math.round(((totalCount - errorCount) / totalCount) * 1000) / 10 : 0;
+
+    return {
+      passCount, warnCount, failCount, suppressedCount, errorCount, totalCount,
+      highCriticalFailCount, passRate, coverage,
+      // Kept for backward compatibility with older consumers; now equals passRate.
+      complianceScore: passRate,
+    };
+  }
+
+  static collectProvenance(targetUrl) {
+    let commit = process.env.GITHUB_SHA || '';
+    if (!commit) {
+      try {
+        commit = require('child_process').execSync('git rev-parse HEAD', { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      } catch (e) { commit = 'unknown'; }
+    }
+    let origin = targetUrl;
+    try { origin = new URL(targetUrl).origin; } catch (e) { /* keep raw */ }
+    const runUrl = process.env.GITHUB_RUN_ID && process.env.GITHUB_REPOSITORY
+      ? `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+      : 'local run';
+    return {
+      environment: (process.env.ENV || 'dev').toLowerCase(),
+      assessedOrigin: origin,
+      commit,
+      ciRun: runUrl,
+      timestamp: new Date().toISOString(),
+      runner: `Node ${process.version} / ${process.platform}`,
+      scanner: 'Custom HTTP probe suite (scripts/fullSecuritySuite.js) — not OWASP ZAP',
+      authenticated: process.env.SECURITY_AUTHENTICATED === 'true' ? 'yes' : 'no (unauthenticated probes only)',
+    };
   }
 
   generateHtmlReport(filename = 'owasp-enterprise-10-10-report.html') {
-    const { passCount, warnCount, failCount, suppressedCount, totalCount, complianceScore } = this.getMetrics();
+    const { passCount, warnCount, failCount, suppressedCount, errorCount, totalCount, highCriticalFailCount, passRate, coverage } = this.getMetrics();
+    const prov = SecurityReporter.collectProvenance(this.targetUrl);
+    // Findings can contain reflected attacker payloads (e.g. <script> from XSS probes);
+    // escape everything rendered so the report itself cannot execute them.
+    const esc = (v) => String(v === undefined || v === null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const safeStatus = (st) => (['PASS', 'WARN', 'FAIL', 'SUPPRESSED', 'ERROR'].includes(st) ? st : 'ERROR');
 
     if (!fs.existsSync(this.outputDir)) {
       fs.mkdirSync(this.outputDir, { recursive: true });
@@ -66,7 +144,7 @@ class SecurityReporter {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Security Verification & DAST Audit Report - ${this.targetUrl}</title>
+  <title>Security Verification Audit Report - ${esc(this.targetUrl)}</title>
   <style>
     :root {
       --bg: #060913;
@@ -115,6 +193,7 @@ class SecurityReporter {
     .finding-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; transition: all 0.2s ease; }
     .finding-card.status-PASS { border-left: 4px solid var(--pass); }
     .finding-card.status-SUPPRESSED { border-left: 4px solid var(--suppressed); }
+    .finding-card.status-ERROR { border-left: 4px solid #f97316; }
     .finding-card.status-WARN { border-left: 4px solid var(--warn); }
     .finding-card.status-FAIL { border-left: 4px solid var(--fail); }
     
@@ -123,6 +202,7 @@ class SecurityReporter {
     .card-title-group { display: flex; align-items: center; gap: 12px; }
     .badge { padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; }
     .badge-PASS { background: rgba(16, 185, 129, 0.15); color: var(--pass); }
+    .badge-ERROR { background: rgba(249, 115, 22, 0.15); color: #f97316; }
     .badge-SUPPRESSED { background: rgba(129, 140, 248, 0.15); color: var(--suppressed); }
     .badge-WARN { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
     .badge-FAIL { background: rgba(239, 68, 68, 0.15); color: var(--fail); }
@@ -148,21 +228,30 @@ class SecurityReporter {
     <div class="header">
       <h1>🛡️ Automated DAST & Security Regression Audit Report</h1>
       <div class="meta">
-        <span><strong>Target:</strong> ${this.targetUrl}</span>
-        <span><strong>Audit Time:</strong> ${new Date().toUTCString()}</span>
-        <span><strong>Total Controls Verified:</strong> ${totalCount}</span>
-        <span><strong>Scope Verified:</strong> Authorized Host</span>
+        <span><strong>Environment:</strong> ${esc(prov.environment)}</span>
+        <span><strong>Assessed origin:</strong> ${esc(prov.assessedOrigin)}</span>
+        <span><strong>Commit:</strong> ${esc(prov.commit)}</span>
+        <span><strong>CI run:</strong> ${esc(prov.ciRun)}</span>
+        <span><strong>Executed at:</strong> ${esc(prov.timestamp)}</span>
+        <span><strong>Runner:</strong> ${esc(prov.runner)}</span>
+        <span><strong>Scanner:</strong> ${esc(prov.scanner)}</span>
+        <span><strong>Authenticated:</strong> ${esc(prov.authenticated)}</span>
+        <span><strong>Total controls:</strong> ${totalCount}</span>
       </div>
     </div>
 
     <div class="summary-grid">
       <div class="metric-card active" id="card-all" onclick="applyFilter('ALL')">
-        <div class="val val-score">${complianceScore}%</div>
-        <div class="label">Compliance Score</div>
+        <div class="val val-score">${passRate}%</div>
+        <div class="label">Pass Rate (passed / total)</div>
+      </div>
+      <div class="metric-card" id="card-coverage">
+        <div class="val val-score">${coverage}%</div>
+        <div class="label">Execution Coverage</div>
       </div>
       <div class="metric-card" id="card-pass" onclick="applyFilter('PASS')">
         <div class="val val-pass">${passCount}</div>
-        <div class="label">Verified Controls</div>
+        <div class="label">Passed Controls</div>
       </div>
       <div class="metric-card" id="card-suppressed" onclick="applyFilter('SUPPRESSED')">
         <div class="val val-suppressed">${suppressedCount}</div>
@@ -174,7 +263,11 @@ class SecurityReporter {
       </div>
       <div class="metric-card" id="card-fail" onclick="applyFilter('FAIL')">
         <div class="val val-fail">${failCount}</div>
-        <div class="label">Critical / High Flaws</div>
+        <div class="label">Failed Controls (${highCriticalFailCount} High/Critical)</div>
+      </div>
+      <div class="metric-card" id="card-error" onclick="applyFilter('ERROR')">
+        <div class="val val-fail">${errorCount}</div>
+        <div class="label">Execution Errors / Inconclusive</div>
       </div>
     </div>
 
@@ -184,49 +277,51 @@ class SecurityReporter {
         <button class="pill" id="pill-pass" onclick="applyFilter('PASS')">✅ Passed (${passCount})</button>
         <button class="pill" id="pill-suppressed" onclick="applyFilter('SUPPRESSED')">🛡️ Triaged (${suppressedCount})</button>
         <button class="pill" id="pill-warn" onclick="applyFilter('WARN')">⚠️ Hardening (${warnCount})</button>
-        <button class="pill" id="pill-fail" onclick="applyFilter('FAIL')">❌ High/Critical (${failCount})</button>
+        <button class="pill" id="pill-fail" onclick="applyFilter('FAIL')">❌ Failed (${failCount})</button>
+        <button class="pill" id="pill-error" onclick="applyFilter('ERROR')">🚫 Errors (${errorCount})</button>
       </div>
       <button class="btn-toggle-all" onclick="toggleAllCards()">Expand / Collapse All Details</button>
     </div>
 
     <div class="findings-list" id="findings-list">
       ${this.records.map((r, i) => `
-        <div class="finding-card status-${r.status}" data-status="${r.status}">
+        <div class="finding-card status-${safeStatus(r.status)}" data-status="${safeStatus(r.status)}">
           <div class="card-header" onclick="toggleCard(${i})">
             <div class="card-title-group">
-              <span class="badge badge-${r.status}">${r.status}</span>
-              <span class="finding-code">${r.code}</span>
-              <span class="finding-name">${r.name}</span>
+              <span class="badge badge-${safeStatus(r.status)}">${safeStatus(r.status)}</span>
+              <span class="finding-code">${esc(r.code)}</span>
+              <span class="finding-name">${esc(r.name)}</span>
+              <span class="finding-severity">${esc(r.severity)}</span>
             </div>
-            <span class="finding-principle">${r.principle}</span>
+            <span class="finding-principle">${esc(r.principle)}</span>
           </div>
           <div class="card-body" id="card-body-${i}">
             <div class="proof-grid">
               <div class="proof-box">
                 <div class="p-label">Action & Payload Dispatched</div>
-                <div class="p-val">${r.action}</div>
+                <div class="p-val">${esc(r.action)}</div>
               </div>
               <div class="proof-box">
                 <div class="p-label">Security Rationale</div>
-                <div class="p-val">${r.rationale}</div>
+                <div class="p-val">${esc(r.rationale)}</div>
               </div>
               <div class="proof-box">
                 <div class="p-label">Expected Behavior</div>
-                <div class="p-val">${r.expected}</div>
+                <div class="p-val">${esc(r.expected)}</div>
               </div>
               <div class="proof-box">
                 <div class="p-label">Actual Response Observed</div>
-                <div class="p-val">${r.actual}</div>
+                <div class="p-val">${esc(r.actual)}</div>
               </div>
             </div>
             ${r.status === 'SUPPRESSED' ? `
             <div class="proof-box" style="margin-bottom: 14px; border-left: 3px solid var(--suppressed);">
-              <div class="p-label" style="color: var(--suppressed);">🛡️ Triaged & Accepted Risk Justification (Approved by: ${r.suppressionApprovedBy || 'SecOps'})</div>
-              <div class="p-val">${r.suppressionReason}</div>
+              <div class="p-label" style="color: var(--suppressed);">🛡️ Suppressed (${esc(r.suppressionType)}; original status ${esc(r.originalStatus)}; approved by ${esc(r.suppressionApprovedBy || 'unknown')}; expires ${esc(r.suppressionExpiresAt || 'never')})</div>
+              <div class="p-val">${esc(r.suppressionReason)}</div>
             </div>` : ''}
             <div class="proof-box">
               <div class="p-label">Raw Trace & Verification Proof</div>
-              <div class="evidence-block">${r.evidence}</div>
+              <div class="evidence-block">${esc(r.evidence)}</div>
             </div>
           </div>
         </div>

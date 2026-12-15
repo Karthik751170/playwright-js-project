@@ -4,7 +4,6 @@ const path = require('path');
 const herculesConfig = require('./config/hercules.config');
 
 const ZAP_PROXY_URL = process.env.ZAP_PROXY_URL || process.env.ZAP_URL || 'http://127.0.0.1:8080';
-const authPath = path.resolve(__dirname, '.auth/apple-user.json');
 
 module.exports = defineConfig({
   globalSetup: require.resolve('./utils/security/globalSetup.js'),
@@ -26,7 +25,7 @@ module.exports = defineConfig({
     headless: true,
     viewport: { width: 1280, height: 720 },
     ignoreHTTPSErrors: true,
-    storageState: fs.existsSync(authPath) ? authPath : undefined,
+    // No implicit storageState: authenticated scans opt in via the zapStorageState fixture.
     video: 'off',
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',

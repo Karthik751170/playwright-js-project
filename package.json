@@ -9,6 +9,8 @@
     "test:survey": "playwright test tests/SurveyTest.spec.js",
     "test:security": "playwright test --config=playwright.zap.config.js",
     "test:security:passive": "playwright test tests/security/ZapPassiveScan.spec.js --config=playwright.zap.config.js",
+    "zap:auth:setup": "node scripts/zapAuthSetup.js",
+    "test:security:passive:auth": "playwright test tests/security/ZapAuthenticatedPassiveScan.spec.js --config=playwright.zap.config.js",
     "test:security:active": "playwright test tests/security/ZapActiveScan.spec.js --config=playwright.zap.config.js",
     "test:security:sqli-ssrf": "playwright test tests/security/ZapSqlInjectionAndSsrf.spec.js --config=playwright.zap.config.js",
     "audit:security": "node scripts/securityAudit.js",

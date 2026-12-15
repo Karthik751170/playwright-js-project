@@ -25,7 +25,7 @@ const fs = require('fs');
   console.log('Entering password...');
   const passwordInput = page.locator("input[type='password'], input[placeholder='Password']");
   await passwordInput.waitFor({ state: 'visible' });
-  await passwordInput.fill('Karthik@8342');
+  await passwordInput.fill((process.env.HERCULES_TEST_PASSWORD || (() => { throw new Error('Set HERCULES_TEST_PASSWORD in your environment; credentials are not stored in the repo.'); })()));
   
   console.log('Clicking final Log In button...');
   const submitLoginBtn = page.locator("button:has-text('Log In'), button:has-text('Submit'), button[type='submit']").last();

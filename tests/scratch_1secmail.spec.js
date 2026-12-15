@@ -24,7 +24,7 @@ test('Test 1secmail API for Hercules Verification', async ({ context }) => {
 
     const signupPage = new HerculesSignupPage(herculesPage);
     await signupPage.signUpWithEmail(tempEmail);
-    await signupPage.createPassword('Karthik@8342');
+    await signupPage.createPassword((process.env.HERCULES_TEST_PASSWORD || (() => { throw new Error('Set HERCULES_TEST_PASSWORD in your environment; credentials are not stored in the repo.'); })()));
     
     console.log('Signup complete on Hercules. Waiting for email via API...');
 

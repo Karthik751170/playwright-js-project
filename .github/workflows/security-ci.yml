@@ -96,7 +96,7 @@ jobs:
         if: always()
         run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list,json
         env:
-          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/security/pw-advanced.json
+          PLAYWRIGHT_JSON_OUTPUT_NAME: pw-results/pw-advanced.json
 
       - name: 🔑 Log in the two test accounts (A and B)
         if: always()
@@ -119,7 +119,7 @@ jobs:
           tests/security/BusinessLogicAbuse.spec.js
           --reporter=list,json
         env:
-          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/security/pw-authenticated.json
+          PLAYWRIGHT_JSON_OUTPUT_NAME: pw-results/pw-authenticated.json
           # Tests SKIP (not pass) when these are unset. Provide disposable test accounts only.
           # Set by the login step above; a saved-session secret is used only if that step didn't run.
           TENANT_A_STATE: ${{ env.TENANT_A_STATE || secrets.TENANT_A_STATE }}
@@ -148,8 +148,8 @@ jobs:
         run: >-
           node scripts/buildSecurityReport.js suite
           --summary reports/security/security-summary.json
-          --playwright test-results/security/pw-advanced.json
-          --playwright test-results/security/pw-authenticated.json
+          --playwright pw-results/pw-advanced.json
+          --playwright pw-results/pw-authenticated.json
           --out reports/security/owasp-enterprise-10-10-report.html
 
       - name: 📊 Upload custom security report
@@ -160,8 +160,8 @@ jobs:
           path: |
             reports/security/owasp-enterprise-10-10-report.html
             reports/security/security-summary.json
-            test-results/security/pw-advanced.json
-            test-results/security/pw-authenticated.json
+            pw-results/pw-advanced.json
+            pw-results/pw-authenticated.json
           if-no-files-found: warn
           retention-days: 30
 

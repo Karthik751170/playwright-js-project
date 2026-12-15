@@ -1,0 +1,43 @@
+name: 🧪 Semgrep (OSS SAST)
+
+on:
+  push:
+    branches: [ main, security/** ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 3 * * 2' # Weekly, Tuesdays 03:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    name: Semgrep OSS Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: semgrep/semgrep
+    permissions:
+      security-events: write # upload SARIF to the Security tab
+      contents: read
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+
+      - name: 🧪 Run Semgrep (free community rulesets)
+        # No account/token required; these packs are free and open source.
+        run: >-
+          semgrep scan
+          --config p/security-audit
+          --config p/javascript
+          --config p/secrets
+          --config p/owasp-top-ten
+          --sarif --output semgrep.sarif
+        continue-on-error: true
+
+      - name: 📤 Upload Semgrep SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: semgrep.sarif

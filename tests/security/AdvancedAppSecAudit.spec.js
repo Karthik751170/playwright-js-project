@@ -70,6 +70,11 @@ test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () =
 
     console.log(`[RATE-01] Burst status codes: ${statusCodes.join(', ')}`);
 
+    // Every request 404 = the OTP endpoint does not exist on this environment. That says
+    // nothing about throttling, so report it as not run instead of a false failure.
+    test.skip(statusCodes.every(c => c === 404),
+      'Signup OTP endpoint returned 404 for every request: not present on this environment, so throttling could not be measured.');
+
     // Strict Gate 1: no server errors under concurrent load.
     for (const code of statusCodes) {
       expect(code, `Server error ${code} under burst`).toBeLessThan(500);

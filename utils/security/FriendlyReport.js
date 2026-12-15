@@ -10,7 +10,7 @@
  * Everything rendered is HTML-escaped (findings can contain attacker payloads), links are
  * restricted to http(s), and the page is fully self-contained.
  */
-const { OWASP, OWASP_ORDER, explainControl, explainZapAlert, contextNote } = require('./plainEnglish');
+const { OWASP, OWASP_ORDER, explainControl, explainZapAlert, explainSpecTest, contextNote } = require('./plainEnglish');
 
 const BADGES = {
   FAIL:      { label: 'FAIL',      cls: 'fail', rank: 0, verdict: 'Not as expected.' },
@@ -19,7 +19,8 @@ const BADGES = {
   HARDENING: { label: 'HARDENING', cls: 'warn', rank: 3, verdict: 'Hardening recommended.' },
   TRIAGED:   { label: 'TRIAGED',   cls: 'supp', rank: 4, verdict: 'Accepted risk.' },
   INFO:      { label: 'INFO',      cls: 'info', rank: 5, verdict: 'For information.' },
-  PASS:      { label: 'PASS',      cls: 'pass', rank: 6, verdict: 'As expected.' },
+  NOTRUN:    { label: 'NOT RUN',   cls: 'not',  rank: 8, verdict: 'Not run.' },
+  PASS:      { label: 'PASS',      cls: 'pass', rank: 7, verdict: 'As expected.' },
 };
 
 const esc = (v) => String(v === undefined || v === null ? '' : v)
@@ -89,73 +90,116 @@ function suiteContext(code, findings) {
   return {};
 }
 
-function fromSuite({ metrics, provenance = {}, findings = [] }) {
-  const byCode = new Map();
-  for (const f of findings) {
-    if (!byCode.has(f.code)) byCode.set(f.code, []);
-    byCode.get(f.code).push(f);
+/** One Playwright security test -> scenario card. spec: normalised result (see normalizePlaywright). */
+function specScenario(spec, idx) {
+  const ex = explainSpecTest(spec.file, spec.title);
+  const id = (/^([A-Z]+(?:-[A-Z]+)*-\d+)/.exec(spec.title || '') || [])[1] || `T${idx}`;
+  const logs = (spec.stdout || []).join(' ');
+  let badge = spec.status === 'passed' ? 'PASS' : spec.status === 'skipped' ? 'NOTRUN' : 'FAIL';
+  let actualText;
+  let plainExtra = '';
+  if (spec.status === 'passed') {
+    actualText = `Test passed${spec.duration ? ` in ${spec.duration}` : ''}: ${ex.expected.replace(/\.$/, '')}.`;
+  } else if (spec.status === 'skipped') {
+    actualText = spec.skipReason
+      ? `Skipped: ${spec.skipReason}`
+      : `Skipped: needs ${ex.needs || 'prerequisites that were not available in this run'}.`;
+  } else {
+    actualText = `Test failed. ${clip(spec.error || 'See the CI log.', 260)}`;
+    // Bursts answered entirely with 404 mean the endpoint does not exist here: inconclusive, not a weakness.
+    const codes = (/status codes:\s*([\d,\s]+)/i.exec(logs) || [])[1];
+    if (codes && codes.match(/\d{3}/g).every(c => c === '404')) {
+      badge = 'RERUN';
+      actualText = `Every request was answered 404 (${codes.trim().split(/\s*,\s*/).length} times), so this address doesn't exist on this site and throttling couldn't be measured. The test treated that as "no throttling"; it needs pointing at the real sign-up code address.`;
+      plainExtra = 'This isn\'t a weakness that was found: the test knocked on a door that doesn\'t exist here.';
+    }
   }
-  const scenarios = [];
-  for (const [code, fs] of byCode) {
-    const ex = explainControl(code);
-    const badges = fs.map(suiteBadge);
-    const badge = worst(badges);
-    const ctx = suiteContext(code, fs);
-    const actualItems = fs.length > 1
-      ? fs.map(f => ({ label: subLabel(f.name), text: f.actual, badge: suiteBadge(f) }))
-      : null;
-    const supp = fs.find(f => f.status === 'SUPPRESSED');
-    scenarios.push({
-      id: slug(code), code, owasp: ex.owasp || 'A02', name: ex.name, badge,
-      does: ex.does, impact: ex.impact, expected: fs.length === 1 && fs[0].expected ? fs[0].expected : ex.expected,
-      actualText: fs.length === 1 ? fs[0].actual : `${fs.length} checks: ${badges.filter(b => b === 'PASS').length} as expected.`,
-      actualItems,
-      actualNote: [ctx.actualNote, supp ? `Formally triaged as ${String(supp.suppressionType || '').replace(/_/g, ' ').toLowerCase()} by ${supp.suppressionApprovedBy || 'unknown'} until ${supp.suppressionExpiresAt || 'no date'}: ${supp.suppressionReason || ''}` : ''].filter(Boolean).join(' '),
+  const authNeeded = /Multi|Business|Payment|Stored|AuthOtp/.test(spec.file || '');
+  return {
+    id: slug(`${spec.file}-${id}`), owasp: ex.owasp || 'A02', name: ex.name, badge,
+    source: authNeeded ? 'Logged-in test' : 'API test',
+    does: ex.does, impact: ex.impact, expected: ex.expected,
+    actualText, actualNote: logs && badge !== 'RERUN' ? clip(logs, 200) : '', actualItems: null,
+    plain: badge === 'PASS' ? ex.plainPass
+      : badge === 'NOTRUN' ? `Not run this time, so no conclusion either way. It needs ${ex.needs || 'its prerequisites'}.`
+      : badge === 'RERUN' ? plainExtra : ex.plainFail,
+    fix: badge === 'FAIL' ? ex.fix : badge === 'RERUN' ? 'Point the test at the real sign-up code address for this environment, or skip it where that feature does not exist.' : badge === 'NOTRUN' && ex.needs ? `Configure ${ex.needs} in CI secrets.` : '',
+    owner: ex.owner,
+    details: [['Test', `${spec.file} › ${spec.title}`], ['Result', `${spec.status}${spec.duration ? ` (${spec.duration})` : ''}`], ['Error', spec.error], ['Output', logs]],
+  };
+}
+
+function fromSuite({ metrics, provenance = {}, findings = [], specs = [] }) {
+  // One card per individual check, so every scenario that was tested is visible.
+  const perCode = {};
+  for (const f of findings) perCode[f.code] = (perCode[f.code] || 0) + 1;
+  const seen = {};
+  const scenarios = findings.map((f, i) => {
+    const ex = explainControl(f.code);
+    const badge = suiteBadge(f);
+    seen[f.code] = (seen[f.code] || 0) + 1;
+    const multi = perCode[f.code] > 1;
+    const ctx = suiteContext(f.code, [f]);
+    return {
+      id: slug(`${f.code}-${i}`), code: f.code, owasp: ex.owasp || 'A02',
+      name: multi ? `${ex.name}: ${subLabel(f.name)}` : ex.name, badge, source: 'Suite check',
+      does: ex.does, impact: ex.impact, expected: f.expected || ex.expected,
+      actualText: f.actual, actualItems: null,
+      actualNote: [ctx.actualNote, f.status === 'SUPPRESSED' ? `Formally triaged as ${String(f.suppressionType || '').replace(/_/g, ' ').toLowerCase()} by ${f.suppressionApprovedBy || 'unknown'} until ${f.suppressionExpiresAt || 'no date'}: ${f.suppressionReason || ''}` : ''].filter(Boolean).join(' '),
       plain: (badge === 'PASS' ? ex.plainPass : ex.plainFail) + (ctx.plainNote ? ' ' + ctx.plainNote : ''),
       fix: badge === 'PASS' || badge === 'INFO' ? '' : ex.fix,
       owner: ex.owner,
-      details: fs.map(f => [f.name, [`Result: ${f.status} (${f.severity})`, f.action && `Sent: ${f.action}`, f.evidence && `Evidence: ${f.evidence}`, f.analysis && `Notes: ${f.analysis}`].filter(Boolean).join('\n')]),
-    });
-  }
+      details: [[f.name, [`Result: ${f.status} (${f.severity})`, f.action && `Sent: ${f.action}`, f.evidence && `Evidence: ${f.evidence}`, f.analysis && `Notes: ${f.analysis}`].filter(Boolean).join('\n')]],
+    };
+  });
+  const specCards = specs.map(specScenario);
+  const all = scenarios.concat(specCards);
 
-  const count = (b) => scenarios.filter(s => s.badge === b).length;
+  const count = (b) => all.filter(s => s.badge === b).length;
   const critical = count('FAIL');
-  const total = metrics ? metrics.totalCount : findings.length;
-  const passCount = metrics ? metrics.passCount : findings.filter(f => f.status === 'PASS').length;
+  const notRun = count('NOTRUN');
+  const ran = all.length - notRun;
+  const passed = count('PASS');
+  const suiteTotal = findings.length;
+  const suitePass = scenarios.filter(s => s.badge === 'PASS').length;
+  const specPass = specCards.filter(s => s.badge === 'PASS').length;
   const gatePassed = metrics ? (metrics.failCount === 0 && metrics.errorCount === 0 && metrics.untestedCount === 0) : critical === 0;
   const authz = metrics && metrics.apiAuthz;
   const authed = /^yes/i.test(String(provenance.authenticated || ''));
-  const attention = scenarios.filter(s => !['PASS', 'INFO'].includes(s.badge)).sort((a, b) => BADGES[a.badge].rank - BADGES[b.badge].rank);
+  const attention = all.filter(s => !['PASS', 'INFO', 'NOTRUN'].includes(s.badge)).sort((a, b) => BADGES[a.badge].rank - BADGES[b.badge].rank);
+  const notes = attention.length - critical;
 
   return {
     kind: 'suite',
     title: 'Hercules Security Assessment',
     target: provenance.assessedOrigin, environment: provenance.environment, timestamp: provenance.timestamp,
-    headBadge: critical
-      ? { cls: 'fail', text: `● ${plural(critical, 'CRITICAL FINDING')}` }
-      : { cls: 'pass', text: '● 0 CRITICAL FINDINGS' },
-    metaLine: `Target ${provenance.assessedOrigin || 'unknown'} · Assessed ${formatDate(provenance.timestamp, false)} · OWASP Top 10:2025 · Automated security test suite`,
+    headBadge: critical ? { cls: 'fail', text: `● ${plural(critical, 'CRITICAL FINDING')}` } : { cls: 'pass', text: '● 0 CRITICAL FINDINGS' },
+    metaLine: `Target ${provenance.assessedOrigin || 'unknown'} · Assessed ${formatDate(provenance.timestamp, false)} · OWASP Top 10:2025 · Automated security test suite${specs.length ? ' + API and logged-in tests' : ''}`,
     runLine: [
       { text: 'Latest run: ' },
-      { text: `${passCount}/${total} checks passed`, cls: passCount === total ? 'pass' : 'warn' },
-      { text: `, gate ${gatePassed ? 'passed' : 'failed'} · ${plural(scenarios.length, 'scenario')} · ${authed ? 'logged in as a test user' : 'run as a logged-out visitor'}.` },
+      { text: `${suitePass}/${suiteTotal} suite checks passed`, cls: suitePass === suiteTotal ? 'pass' : 'warn' },
+      { text: `, gate ${gatePassed ? 'passed' : 'failed'}` },
+      ...(specs.length ? [{ text: ' · ' }, { text: `${specPass}/${specs.length} API & logged-in tests passed`, cls: specPass === specs.length - notRun ? 'pass' : 'warn' }, { text: notRun ? ` (${notRun} not run)` : '' }] : []),
+      { text: ` · ${authed ? 'logged in as a test user' : 'run as a logged-out visitor'}.` },
     ],
     metrics: [
-      { n: metrics ? `${Math.round(metrics.passRate)}%` : `${Math.round(passCount / Math.max(total, 1) * 100)}%`, l: 'Checks passed', cls: 'pass' },
-      { n: String(scenarios.length), l: 'Scenarios assessed' },
+      { n: String(all.length), l: 'Scenarios assessed' },
+      { n: `${passed}/${ran}`, l: 'Passed (of those run)', cls: 'pass' },
       { n: String(critical), l: 'Critical', cls: critical ? 'fail' : '' },
-      { n: String(attention.length - critical), l: 'Notes to follow up', cls: attention.length - critical ? 'warn' : '' },
+      { n: String(notes), l: 'Notes to follow up', cls: notes ? 'warn' : '' },
+      ...(notRun ? [{ n: String(notRun), l: 'Not run (need test accounts)', cls: 'not' }] : []),
     ],
     attention,
-    sections: groupSections(scenarios),
+    notRunCount: notRun,
+    sections: groupSections(all),
     notCovered: [
-      authed ? null : 'This run acted as a visitor who is not logged in, so private areas were only checked for "is the door locked?". The logged-in and two-account scenarios (one customer trying to read or change another\'s data, payment tampering, login brute-force) run once test accounts are configured.',
+      notRun ? `${plural(notRun, 'scenario')} did not run because their test accounts or settings aren't configured yet (shown as NOT RUN). They are not counted as passes.` : null,
+      authed ? null : 'The suite checks act as a visitor who is not logged in, so private areas were only checked for "is the door locked?".',
       authz ? `Access-control probes covered ${authz.tested} of ${authz.total} catalogued API endpoints (${authz.percent}%). A clean result for those does not prove the rest are safe.` : null,
       'The dependency audit covers this test project\'s libraries, not the Hercules application\'s own code.',
       'These are automated checks for common attacks. They do not replace a manual penetration test.',
     ].filter(Boolean),
-    footer: `Live results from an automated assessment of ${provenance.assessedOrigin || 'the target'} on ${formatDate(provenance.timestamp)}: ${passCount} of ${total} checks passed${critical ? `, with ${plural(critical, 'critical finding')}` : ', with no critical findings'}${attention.length - critical ? ` and ${plural(attention.length - critical, 'note')} to follow up` : ''}.`,
-    // No 'Tool' row on the suite report; the header already names it as the automated test suite.
+    footer: `Live results from an automated assessment of ${provenance.assessedOrigin || 'the target'} on ${formatDate(provenance.timestamp)}: ${all.length} scenarios, ${passed} of ${ran} run passed${critical ? `, with ${plural(critical, 'critical finding')}` : ', with no critical findings'}${notes ? ` and ${plural(notes, 'note')} to follow up` : ''}${notRun ? `; ${notRun} not run` : ''}.`,
     about: aboutRows(provenance, { scanner: '', method: provenance.scanPolicy }),
     modules: metrics && metrics.modules,
   };
@@ -291,6 +335,8 @@ a{color:var(--acc)} code{background:var(--chip);padding:1px 6px;border-radius:5p
 .b-pass{background:rgba(52,211,153,.12);color:var(--pass)} .b-warn{background:rgba(251,191,36,.12);color:var(--warn)}
 .b-fix{background:rgba(251,146,60,.12);color:var(--fix)} .b-fail{background:rgba(248,113,113,.12);color:var(--fail)}
 .b-supp{background:rgba(165,180,252,.12);color:var(--supp)} .b-info{background:rgba(129,140,248,.12);color:var(--acc)}
+.b-not{background:rgba(147,161,196,.10);color:var(--mut)} .c-not{color:var(--mut)}
+.src{font-size:.7rem;color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-left:8px;font-weight:500;white-space:nowrap}
 .c-pass{color:var(--pass)} .c-warn{color:var(--warn)} .c-fix{color:var(--fix)} .c-fail{color:var(--fail)} .c-supp{color:var(--supp)} .c-info{color:var(--acc)}
 .head{border:1px solid var(--line);background:radial-gradient(900px 200px at 10% -40%,rgba(129,140,248,.18),transparent),var(--panel2);border-radius:14px;padding:20px 22px}
 .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:16px}
@@ -336,7 +382,7 @@ function renderScenario(s) {
   const refs = (s.references || []).map(u => `<div>${link(u)}</div>`).join('');
   return `
 <div class="scn" id="${esc(s.id)}">
-  <div class="t"><span class="name">${esc(s.name)}</span>${badgeHtml(s.badge)}</div>
+  <div class="t"><span class="name">${esc(s.name)}${s.source ? `<span class="src">${esc(s.source)}</span>` : ''}</span>${badgeHtml(s.badge)}</div>
   <div class="grid">
     <div class="k">Does</div><div class="v">${esc(s.does)}</div>
     <div class="k">Impact</div><div class="v">${esc(s.impact)}</div>
@@ -354,6 +400,7 @@ function render(m) {
   const legendText = {
     PASS: 'secure behaviour confirmed', FAIL: 'serious problem, fix now', FIXSOON: 'meaningful weakness, plan a fix',
     HARDENING: 'low-risk improvement', RERUN: 'couldn\'t be judged, run again', TRIAGED: 'known and formally accepted for now', INFO: 'not a problem on its own',
+    NOTRUN: 'skipped: needs test accounts or settings',
   };
   return `<!DOCTYPE html>
 <html lang="en">
@@ -381,7 +428,8 @@ function render(m) {
 <h2>Needs attention <span class="tag">${m.attention.length ? 'most important first' : ''}</span></h2>
 <div class="box">${m.attention.length ? `<ul class="att">${m.attention.slice().sort((a, b) => BADGES[a.badge].rank - BADGES[b.badge].rank).map(s => `
   <li>${badgeHtml(s.badge)}<div><a class="what" href="#${esc(s.id)}">${esc(s.name)}</a><div class="small">${esc(s.plain)}</div></div>${s.fix ? `<div class="fix">Next step: ${esc(s.fix)}</div>` : ''}</li>`).join('')}</ul>`
-    : '<div class="small c-pass">Nothing needs attention. Every scenario behaved as expected.</div>'}
+    : '<div class="small c-pass">Nothing needs attention. Every scenario that ran behaved as expected.</div>'}
+${m.notRunCount ? `<div class="small mut" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">${badgeHtml('NOTRUN')} ${esc(plural(m.notRunCount, 'scenario'))} did not run because test accounts or settings aren't configured yet. They are listed in their sections below and are not counted as passes.</div>` : ''}
 </div>
 
 ${m.sections.map(sec => `

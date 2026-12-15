@@ -90,7 +90,9 @@ jobs:
 
       - name: 🛡️ Run Advanced API Security Gates
         if: always()
-        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list
+        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list,json
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/security/pw-advanced.json
 
       - name: 🔐 Run Authenticated AppSec Suite (BOLA / Auth / Payment / XSS / LLM / Logic)
         if: always()
@@ -101,8 +103,9 @@ jobs:
           tests/security/PaymentIntegrity.spec.js
           tests/security/StoredXssAndLlm.spec.js
           tests/security/BusinessLogicAbuse.spec.js
-          --reporter=list
+          --reporter=list,json
         env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/security/pw-authenticated.json
           # Tests SKIP (not pass) when these are unset. Provide disposable test accounts only.
           TENANT_A_STATE: ${{ secrets.TENANT_A_STATE }}
           TENANT_B_STATE: ${{ secrets.TENANT_B_STATE }}
@@ -125,6 +128,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: 📝 Build combined security report (suite checks + API & logged-in tests)
+        if: always()
+        run: >-
+          node scripts/buildSecurityReport.js suite
+          --summary reports/security/security-summary.json
+          --playwright test-results/security/pw-advanced.json
+          --playwright test-results/security/pw-authenticated.json
+          --out reports/security/owasp-enterprise-10-10-report.html
+
       - name: 📊 Upload custom security report
         uses: actions/upload-artifact@v4
         if: always()
@@ -133,6 +145,8 @@ jobs:
           path: |
             reports/security/owasp-enterprise-10-10-report.html
             reports/security/security-summary.json
+            test-results/security/pw-advanced.json
+            test-results/security/pw-authenticated.json
           if-no-files-found: warn
           retention-days: 30
 

@@ -29,8 +29,8 @@ test.describe('Hercules Dashboard Survey Actions', () => {
     
     await popup.waitForLoadState('domcontentloaded');
     
-    const GOOGLE_EMAIL = process.env.GOOGLE_EMAIL || 'karthik@jupitermeta.io';
-    const GOOGLE_PASSWORD = process.env.GOOGLE_PASSWORD || 'Karthik@8342';
+    const GOOGLE_EMAIL = (process.env.GOOGLE_EMAIL || (() => { throw new Error('Set GOOGLE_EMAIL in your environment (.env or CI secret); credentials are not stored in the repo.'); })());
+    const GOOGLE_PASSWORD = (process.env.GOOGLE_PASSWORD || (() => { throw new Error('Set GOOGLE_PASSWORD in your environment (.env or CI secret); credentials are not stored in the repo.'); })());
     
     console.log(`Filling Google Email: ${GOOGLE_EMAIL}...`);
     const emailInput = popup.getByRole('textbox', { name: 'Email or phone' });

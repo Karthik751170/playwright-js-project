@@ -1,10 +1,16 @@
 const { test, expect } = require('@playwright/test');
 const herculesConfig = require('../../config/hercules.config');
 const HERCULES_ENDPOINTS = require('../../config/herculesEndpoints');
+const ScopeGuard = require('../../utils/security/ScopeGuard');
 
 const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
 
 test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () => {
+
+  test.beforeAll(() => {
+    // Sends forged tokens, mass-assignment and rate-limit probes: active testing.
+    ScopeGuard.validateScope(TARGET_URL, { activeProbes: true });
+  });
 
   test('BOLA-01: Structured Cross-Tenant Resource Isolation Gate (IDOR)', async ({ request }) => {
     const forgedToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhdHRhY2tlciIsInRlbmFudElkIjoidW5hdXRob3JpemVkX29yZyJ9.invalid_signature_probe';
@@ -26,19 +32,27 @@ test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () =
       const status = response.status();
       const text = await response.text();
 
-      // Strict Gate: Reject with 401/403/404 or serve clean HTML SPA shell
-      expect([401, 403, 404, 200]).toContain(status);
-      
+      // Strict Gate: a forged token must be rejected (401/403/404). A 200 is only
+      // tolerated when it is the HTML SPA shell, never an API (JSON) response.
       const contentType = response.headers()['content-type'] || '';
-      if (contentType.includes('application/json')) {
-        try {
-          const json = JSON.parse(text);
-          expect(json).not.toHaveProperty('victimEmail');
-          expect(json).not.toHaveProperty('privateData');
-        } catch (e) {}
+      const isJson = contentType.includes('application/json');
+      if (status === 200) {
+        expect(isJson, `Forged cross-tenant token returned 200 JSON from ${ep}`).toBe(false);
+        expect(contentType).toContain('text/html');
       } else {
-        expect(text).not.toMatch(/"(?:victim_org|victim_tenant|private_key)":\s*"/i);
+        expect([401, 403, 404]).toContain(status);
       }
+
+      // Assertions are kept outside try/catch so failures are never swallowed.
+      let json = null;
+      if (isJson) {
+        try { json = JSON.parse(text); } catch (e) { json = null; }
+      }
+      if (json) {
+        expect(json).not.toHaveProperty('victimEmail');
+        expect(json).not.toHaveProperty('privateData');
+      }
+      expect(text).not.toMatch(/"(?:victim_org|victim_tenant|private_key)":\s*"/i);
     }
   });
 
@@ -54,13 +68,19 @@ test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () =
     const responses = await Promise.all(promises);
     const statusCodes = responses.map(res => res.status());
 
-    // Strict Gate: Zero 500 crashes allowed under concurrent load.
-    // 403 is included because the upstream bot/WAF intercepts burst traffic before it reaches
-    // the app — a valid "blocked" outcome, not a crash. (429 = app-level throttle, also fine.)
+    console.log(`[RATE-01] Burst status codes: ${statusCodes.join(', ')}`);
+
+    // Strict Gate 1: no server errors under concurrent load.
     for (const code of statusCodes) {
-      expect(code).not.toBe(500);
+      expect(code, `Server error ${code} under burst`).toBeLessThan(500);
+      // 403 = WAF / gateway rate rule, 429 = application rate limiter.
       expect([200, 400, 401, 403, 404, 429]).toContain(code);
     }
+
+    // Strict Gate 2: a rate limit must actually trigger. 15 OTP sends to one mailbox
+    // with no throttling at all means signup/OTP abuse is possible.
+    const throttled = statusCodes.filter(c => c === 429 || c === 403).length;
+    expect(throttled, `No throttling (429/403) across ${burstCount} concurrent OTP requests`).toBeGreaterThan(0);
   });
 
   test('JWT-01: Strict JWT Algorithm Confusion (alg: none) Rejection Gate', async ({ request }) => {
@@ -77,18 +97,27 @@ test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () =
     const status = response.status();
     const body = await response.text();
 
-    // Strict Gate: "alg: none" token must never yield administrative privileges
-    expect([401, 403, 404, 200]).toContain(status);
-    if (response.headers()['content-type']?.includes('application/json')) {
-      try {
-        const json = JSON.parse(body);
-        expect(json.role).not.toBe('superuser');
-        expect(json.isAdmin).not.toBe(true);
-      } catch (e) {}
+    // Strict Gate: an unsigned "alg: none" token must be rejected outright.
+    // A 200 is only tolerated when it is the HTML SPA shell, never JSON account data.
+    const contentType = response.headers()['content-type'] || '';
+    const isJson = contentType.includes('application/json');
+    if (status === 200) {
+      expect(isJson, 'alg:none token was accepted by the account API (200 JSON)').toBe(false);
+      expect(contentType).toContain('text/html');
     } else {
-      expect(body).not.toContain('"role":"superuser"');
-      expect(body).not.toContain('"isAdmin":true');
+      expect([401, 403, 404]).toContain(status);
     }
+
+    let json = null;
+    if (isJson) {
+      try { json = JSON.parse(body); } catch (e) { json = null; }
+    }
+    if (json) {
+      expect(json.role).not.toBe('superuser');
+      expect(json.isAdmin).not.toBe(true);
+    }
+    expect(body).not.toContain('"role":"superuser"');
+    expect(body).not.toContain('"isAdmin":true');
   });
 
   test('JWT-02: Strict Expired Session Token Rejection Gate', async ({ request }) => {

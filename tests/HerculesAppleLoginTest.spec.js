@@ -40,8 +40,8 @@ test.describe('Hercules Apple SSO Authentication', () => {
     await page.waitForLoadState('domcontentloaded');
     console.log(`OAuth Page URL: ${page.url()}`);
     
-    const APPLE_EMAIL = process.env.APPLE_EMAIL || 'vanishree408@gmail.com';
-    const APPLE_PASSWORD = process.env.APPLE_PASSWORD || 'Kkill@17';
+    const APPLE_EMAIL = (process.env.APPLE_EMAIL || (() => { throw new Error('Set APPLE_EMAIL in your environment (.env or CI secret); credentials are not stored in the repo.'); })());
+    const APPLE_PASSWORD = (process.env.APPLE_PASSWORD || (() => { throw new Error('Set APPLE_PASSWORD in your environment (.env or CI secret); credentials are not stored in the repo.'); })());
     
     console.log(`Filling Apple ID: ${APPLE_EMAIL}...`);
     // Apple ID input

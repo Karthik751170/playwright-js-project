@@ -13,7 +13,7 @@ const fs = require('fs');
   console.log('Filling in credentials...');
   // Find email and password inputs. Mailosaur usually uses name="email" and name="password"
   await page.fill('input[type="email"]', 'ferad73521@neowd.com');
-  await page.fill('input[type="password"]', 'Karthik@8342');
+  await page.fill('input[type="password"]', (process.env.MAILOSAUR_LOGIN_PASSWORD || (() => { throw new Error('Set MAILOSAUR_LOGIN_PASSWORD in your environment; credentials are not stored in the repo.'); })()));
   
   console.log('Submitting login form...');
   await page.click('button[type="submit"]');

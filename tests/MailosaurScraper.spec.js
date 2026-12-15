@@ -29,7 +29,7 @@ test.describe('Mailosaur Login Scraper', () => {
     }
     
     console.log('Filling in password...');
-    await passwordInput.first().fill('Karthik@8342');
+    await passwordInput.first().fill((process.env.MAILOSAUR_LOGIN_PASSWORD || (() => { throw new Error('Set MAILOSAUR_LOGIN_PASSWORD in your environment; credentials are not stored in the repo.'); })()));
     
     console.log('Submitting login form...');
     const submitBtn = page.locator('button[type="submit"], button:has-text("Log in"), button:has-text("Sign in")');

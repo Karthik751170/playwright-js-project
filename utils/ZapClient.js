@@ -217,30 +217,80 @@ class ZapClient {
    * @param {number} [options.maxMedium=0]
    * @param {number} [options.maxLow=10]
    */
-  async assertThresholds({ baseUrl, maxHigh = 0, maxMedium = 0, maxLow = 10 } = {}) {
-    const summary = await this.getAlertSummary(baseUrl);
-    const failures = [];
+  /**
+   * Loads time-boxed alert exceptions from config/zap-suppressions.json.
+   */
+  loadSuppressions() {
+    try {
+      const p = path.join(process.cwd(), 'config', 'zap-suppressions.json');
+      if (fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, 'utf-8')).suppressions || [];
+    } catch (e) {
+      console.warn('[ZapClient] Unable to parse zap-suppressions.json:', e.message);
+    }
+    return [];
+  }
 
-    if (summary.High > maxHigh) {
-      failures.push(`High Risk Alerts: found ${summary.High} (allowed max: ${maxHigh})`);
+  /**
+   * Returns the suppression covering an alert, or null. A suppression applies only when
+   * the pluginId (and alert name, if listed) match, the target origin matches the scanned
+   * origin, and it has not expired. High-risk alerts are never suppressed.
+   */
+  findSuppression(alert, baseUrl, suppressions) {
+    if (alert.risk === 'High') return null;
+    let origin = null;
+    try { origin = new URL(baseUrl).origin; } catch (e) { /* leave null */ }
+    const now = Date.now();
+    return suppressions.find((s) => {
+      if (String(s.pluginId) !== String(alert.pluginId)) return false;
+      if (Array.isArray(s.alerts) && s.alerts.length && !s.alerts.includes(alert.alert)) return false;
+      if (s.target) {
+        let so = null;
+        try { so = new URL(s.target).origin; } catch (e) { return false; }
+        if (so !== origin) return false;
+      }
+      if (s.expiresAt) {
+        const exp = Date.parse(s.expiresAt);
+        if (Number.isNaN(exp) || exp < now) return false;
+      }
+      return true;
+    }) || null;
+  }
+
+  async assertThresholds({ baseUrl, maxHigh = 0, maxMedium = 0, maxLow = 10 } = {}) {
+    const alerts = await this.getAlerts({ baseUrl });
+    const suppressions = this.loadSuppressions();
+    const counts = { High: 0, Medium: 0, Low: 0 };
+    const suppressed = [];
+    const active = [];
+
+    for (const a of alerts) {
+      if (!(a.risk in counts)) continue;
+      const s = this.findSuppression(a, baseUrl, suppressions);
+      if (s) suppressed.push({ alert: a, suppression: s });
+      else { counts[a.risk]++; active.push(a); }
     }
-    if (summary.Medium > maxMedium) {
-      failures.push(`Medium Risk Alerts: found ${summary.Medium} (allowed max: ${maxMedium})`);
+
+    if (suppressed.length) {
+      console.log(`[ZAP] ${suppressed.length} alert(s) covered by time-boxed suppressions (still in the report):`);
+      for (const { alert: a, suppression: s } of suppressed) {
+        console.log(`  [SUPPRESSED until ${s.expiresAt || 'never'}] [${a.risk}] ${a.alert} - ${a.url}`);
+      }
     }
-    if (summary.Low > maxLow) {
-      failures.push(`Low Risk Alerts: found ${summary.Low} (allowed max: ${maxLow})`);
-    }
+    console.log(`[ZAP] Gate counts after suppressions: High=${counts.High} Medium=${counts.Medium} Low=${counts.Low}`);
+
+    const failures = [];
+    if (counts.High > maxHigh) failures.push(`High Risk Alerts: found ${counts.High} (allowed max: ${maxHigh})`);
+    if (counts.Medium > maxMedium) failures.push(`Medium Risk Alerts: found ${counts.Medium} (allowed max: ${maxMedium})`);
+    if (counts.Low > maxLow) failures.push(`Low Risk Alerts: found ${counts.Low} (allowed max: ${maxLow})`);
 
     if (failures.length > 0) {
-      const alerts = await this.getAlerts({ baseUrl });
-      const topAlerts = alerts
+      const topAlerts = active
         .filter((a) => ['High', 'Medium'].includes(a.risk))
         .map((a) => `[${a.risk}] ${a.alert} - ${a.url}`)
-        .slice(0, 10)
+        .slice(0, 20)
         .join('\n');
-
       throw new Error(
-        `ZAP Security Quality Gate Failed:\n- ${failures.join('\n- ')}\n\nCritical Findings:\n${topAlerts || 'None'}`
+        `ZAP Security Quality Gate Failed:\n- ${failures.join('\n- ')}\n\nUnsuppressed Findings:\n${topAlerts || 'None'}`
       );
     }
   }

@@ -71,7 +71,7 @@ jobs:
 
       - name: 🛡️ Run Advanced API Security Gates
         if: always()
-        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js
+        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list
 
       - name: 📊 Upload custom security report
         uses: actions/upload-artifact@v4

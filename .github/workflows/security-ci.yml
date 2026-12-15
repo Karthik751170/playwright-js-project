@@ -192,6 +192,8 @@ jobs:
         run: npm run zap:auth:setup
         env:
           ZAP_AUTH_STORAGE_STATE_B64: ${{ secrets.ZAP_AUTH_STORAGE_STATE_B64 }}
+          ZAP_AUTH_EMAIL: ${{ secrets.ZAP_AUTH_EMAIL }}
+          ZAP_AUTH_PASSWORD: ${{ secrets.ZAP_AUTH_PASSWORD }}
           ZAP_AUTH_MODE: ${{ vars.ZAP_AUTH_MODE }}
           MAILOSAUR_LOGIN_EMAIL: ${{ secrets.MAILOSAUR_LOGIN_EMAIL }}
           MAILOSAUR_LOGIN_PASSWORD: ${{ secrets.MAILOSAUR_LOGIN_PASSWORD }}

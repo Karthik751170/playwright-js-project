@@ -50,7 +50,7 @@ jobs:
       matrix:
         group: ['003,004,005,006', '007,009,012,013', '014,015,016,017', '018,019,024,026', '036,037,040,042']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
@@ -101,7 +101,7 @@ jobs:
     if: always() && needs.designs.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           pattern: designs-*

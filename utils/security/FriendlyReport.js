@@ -155,7 +155,8 @@ function fromSuite({ metrics, provenance = {}, findings = [] }) {
       'These are automated checks for common attacks. They do not replace a manual penetration test.',
     ].filter(Boolean),
     footer: `Live results from an automated assessment of ${provenance.assessedOrigin || 'the target'} on ${formatDate(provenance.timestamp)}: ${passCount} of ${total} checks passed${critical ? `, with ${plural(critical, 'critical finding')}` : ', with no critical findings'}${attention.length - critical ? ` and ${plural(attention.length - critical, 'note')} to follow up` : ''}.`,
-    about: aboutRows(provenance, { scanner: provenance.scanner, method: provenance.scanPolicy }),
+    // No 'Tool' row on the suite report; the header already names it as the automated test suite.
+    about: aboutRows(provenance, { scanner: '', method: provenance.scanPolicy }),
     modules: metrics && metrics.modules,
   };
 }
@@ -264,7 +265,7 @@ function aboutRows(p, { scanner, method }) {
     ['Environment', p.environment],
     ['Run at', formatDate(p.timestamp)],
     ['Tool', scanner],
-    ['Method', method],
+    ['Method', /^not specified$/i.test(String(method || '')) ? '' : method],
     ['Code version', commit ? (repo ? { href: `https://github.com/${repo[1]}/commit/${commit}`, text: commit.slice(0, 7) } : commit.slice(0, 7)) : ''],
     ['Automation run', /^https?:/.test(p.ciRun || '') ? { href: p.ciRun, text: 'Open the CI run' } : p.ciRun],
   ].filter(r => r[1] !== undefined && r[1] !== '' && r[1] !== null);

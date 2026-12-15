@@ -254,7 +254,7 @@ class SecurityReporter {
       ciRun: runUrl,
       timestamp: new Date().toISOString(),
       runner: `Node ${process.version} / ${process.platform}`,
-      scanner: 'Custom HTTP probe suite (scripts/fullSecuritySuite.js) — not OWASP ZAP',
+      scanner: 'Automated security test suite',
       authenticated: process.env.SECURITY_AUTHENTICATED === 'true' ? 'yes' : 'no (unauthenticated probes only)',
       scanPolicy: extra.scanPolicy || process.env.SECURITY_SCAN_POLICY || 'not specified',
       zapVersion: process.env.ZAP_VERSION || 'ZAP not used by this report',

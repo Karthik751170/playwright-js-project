@@ -221,13 +221,24 @@ High/Critical failures and High-risk ZAP alerts can **never** be suppressed.
 ### 🕷️ OWASP ZAP
 
 * **Daemon**: `npm run zap:start` runs a pinned ZAP image (2.17.1, by digest) with an **API key required** (`ZAP_API_KEY`), bound to `127.0.0.1` only, with API access limited to private networks. Docker Compose uses a dedicated `security-net` network.
-* **Passive scan** (`npm run test:security:passive`): anonymous browsing through the ZAP proxy.
-* **Authenticated passive scan**:
-  1. `npm run zap:auth:setup` builds a session from, in order: `ZAP_AUTH_STORAGE_STATE_B64` (base64 Playwright storage state), **`ZAP_AUTH_EMAIL` + `ZAP_AUTH_PASSWORD`** (signs in to an existing dedicated **test** account; never signs up; recommended), or `ZAP_AUTH_MODE=mailosaur` (provisions a fresh test account).
-  2. It then **proves** the session is logged in: `/V2/account/details` must return 200 JSON with the session **and** be rejected without it. An unverified session is deleted and never used.
-  3. `npm run test:security:passive:auth` re-checks the login through the ZAP proxy, browses logged-in routes (skipping logout, delete, billing and upgrade routes), confirms the session is still valid afterwards, and applies the same gate.
-* **Active scan** (`npm run test:security:active`): manual opt-in only in CI.
-* Each ZAP run writes `test-results/security/zap-*-metadata.json` with environment, origin, commit, CI run, ZAP version, scan policy, visited routes and authentication evidence.
+**Methodology (all scans)** — a proper DAST workflow, not eyeballing a few pages (`tests/security/helpers/zapScope.js`, `utils/ZapClient.js`):
+
+* **Context + scope** over BOTH the web host and the API host (`api.hercules.works`), so API findings are scanned and gated, not dropped.
+* **Destructive-URL exclusions** (logout, delete, pay/checkout, deploy, account delete/update) on the spider and active scanner, so an authenticated scan can't destroy data or drop its session.
+* **Full crawl before any scan**: traditional spider **and** AJAX spider (essential for the Next.js SPA), plus API-endpoint seeding so the active scanner has real parameterised requests to attack. A scan aborts if the crawl tree is almost empty rather than reporting a hollow "all clear".
+* **Authentication via a Replacer rule**: the verified session (cookie/bearer) rides on every request, so spider, AJAX spider and active scanner all stay authenticated (no login state to lose mid-scan).
+* **Tuned active policy**: medium strength, DoS scanners disabled, `inScopeOnly` so it never wanders off-host or tries to exhaust the target.
+* **Native ZAP alert filters** registered from the repo's suppressions, so ZAP's own report reflects them.
+* **Host-scoped gate**: alerts gathered across all in-scope hosts and filtered by hostname (not a fragile `baseurl` prefix), so web **and** API findings block the build.
+
+**Scans.**
+
+* **Passive** (`npm run test:security:passive`): anonymous crawl (spider + AJAX spider + API seeds) through the proxy.
+* **Authenticated passive** (`npm run test:security:passive:auth`): same crawl, authenticated. First `npm run zap:auth:setup` builds a session from `ZAP_AUTH_STORAGE_STATE_B64`, **`ZAP_AUTH_EMAIL` + `ZAP_AUTH_PASSWORD`** (existing test account, never signs up), or `ZAP_AUTH_MODE=mailosaur`, and **proves** it (`/V2/account/details` 200 JSON with the session, rejected without); an unverified session is deleted. The scan re-checks login through the proxy, crawls, confirms the session survived, and gates.
+* **Active** (`npm run test:security:active`): crawl, then a tuned context-scoped active scan with destructive URLs excluded. Manual opt-in only in CI.
+* **Targeted SQLi/SSRF** (`npm run test:security:sqli-ssrf`): crawl, then only the SQLi/SSRF scanners.
+* The AJAX spider needs a headless browser in the ZAP container (`ZAP_AJAX_BROWSER`, default `firefox-headless`, shipped by the `zaproxy` image).
+* Each ZAP run writes `test-results/security/zap-*-metadata.json` with environment, origin, commit, ZAP version, scan policy, crawl coverage and authentication evidence.
 
 ---
 

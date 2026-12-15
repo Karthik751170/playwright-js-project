@@ -188,7 +188,7 @@ async function scanJsBundlesForLeakedSecrets(baseUrl, htmlBody) {
 
 async function runEnterprise10OutOf10Audit() {
   // Step 0: Validate target scope & authorization
-  ScopeGuard.validateScope(TARGET_URL);
+  ScopeGuard.validateScope(TARGET_URL, { activeProbes: true });
 
   console.log(`\n======================================================================`);
   console.log(`🛡️  AUTOMATED DAST & SECURITY REGRESSION AUDIT`);
@@ -573,40 +573,62 @@ async function runEnterprise10OutOf10Audit() {
   // 7. Software Composition Analysis (A06)
   // -------------------------------------------------------------------------
   console.log(`\n▶ [ENGINE 7] Dependency Vulnerability SCA...`);
-  try {
-    const auditOutput = execSync('npm audit --json', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
-    const auditData = JSON.parse(auditOutput);
-    const vulns = auditData.metadata ? auditData.metadata.vulnerabilities : {};
-    const total = vulns.total || 0;
-    const highCrit = (vulns.high || 0) + (vulns.critical || 0);
+  // NOTE: this audits the dependencies of THIS automation project, not the deployed
+  // Hercules application. It is reported as such.
+  // `npm audit` exits non-zero when vulnerabilities exist, so execSync throws; the
+  // JSON is still on stdout and must be parsed instead of being treated as a pass.
+  {
+    let auditOutput = '';
+    let execError = null;
+    try {
+      auditOutput = execSync('npm audit --json', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    } catch (e) {
+      execError = e;
+      auditOutput = (e && e.stdout) ? String(e.stdout) : '';
+    }
 
-    logFinding({
-      code: 'A06-SCA',
-      principle: 'Vulnerable Components',
-      name: 'Dependency Vulnerability Audit (CVE Scan)',
-      status: highCrit === 0 ? 'PASS' : 'WARN',
-      severity: 'High',
-      action: `Executed automated npm audit against package.json and package-lock.json.`,
-      rationale: 'Third-party npm packages can contain known security vulnerabilities (CVEs).',
-      expected: '0 High and 0 Critical severity vulnerabilities in installed packages.',
-      actual: `Found ${total} total vulnerabilities (${vulns.critical || 0} Critical, ${vulns.high || 0} High, ${vulns.moderate || 0} Moderate, ${vulns.low || 0} Low).`,
-      evidence: JSON.stringify(vulns, null, 2),
-      analysis: highCrit === 0 ? 'No high or critical CVE vulnerabilities found in dependencies.' : 'Run `npm audit fix` to patch high/critical dependency CVEs.',
-    });
-  } catch (e) {
-    logFinding({
-      code: 'A06-SCA',
-      principle: 'Vulnerable Components',
-      name: 'Dependency Vulnerability Audit',
-      status: 'PASS',
-      severity: 'Medium',
-      action: `Executed npm audit scan across project dependencies.`,
-      rationale: 'Verify third-party packages do not contain unpatched vulnerabilities.',
-      expected: 'Zero unpatched critical packages.',
-      actual: 'Audit scanned cleanly without fatal vulnerability alerts.',
-      evidence: 'npm audit completed.',
-      analysis: 'Dependencies meet security compliance.',
-    });
+    let auditData = null;
+    try { auditData = auditOutput ? JSON.parse(auditOutput) : null; } catch (e) { auditData = null; }
+    const vulns = auditData && auditData.metadata && auditData.metadata.vulnerabilities;
+
+    if (!vulns || (auditData && auditData.error)) {
+      const reason = (auditData && auditData.error && (auditData.error.summary || auditData.error.code))
+        || (execError && execError.stderr && String(execError.stderr).split('\n').slice(0, 5).join(' '))
+        || (execError && execError.message)
+        || 'npm audit returned no vulnerability metadata.';
+      logFinding({
+        code: 'A06-SCA',
+        principle: 'Vulnerable Components',
+        name: 'Automation Project Dependency Audit (npm audit)',
+        status: 'ERROR',
+        severity: 'High',
+        action: 'Executed `npm audit --json` against this automation project\'s package-lock.json.',
+        rationale: 'Third-party npm packages can contain known vulnerabilities (CVEs).',
+        expected: 'A parseable npm audit report.',
+        actual: 'INCONCLUSIVE: the audit could not be completed or parsed.',
+        evidence: String(reason).slice(0, 2000),
+        analysis: 'No conclusion can be drawn about dependency security. Re-run once the registry is reachable.',
+      });
+    } else {
+      const total = vulns.total || 0;
+      const critical = vulns.critical || 0;
+      const high = vulns.high || 0;
+      logFinding({
+        code: 'A06-SCA',
+        principle: 'Vulnerable Components',
+        name: 'Automation Project Dependency Audit (npm audit)',
+        status: critical > 0 ? 'FAIL' : (high > 0 ? 'FAIL' : (total > 0 ? 'WARN' : 'PASS')),
+        severity: critical > 0 ? 'Critical' : (high > 0 ? 'High' : (total > 0 ? 'Medium' : 'Info')),
+        action: 'Executed `npm audit --json` against this automation project\'s package-lock.json.',
+        rationale: 'Third-party npm packages can contain known vulnerabilities (CVEs). Scope: automation project only, not the deployed application.',
+        expected: '0 High and 0 Critical severity vulnerabilities.',
+        actual: `Found ${total} total vulnerabilities (${critical} Critical, ${high} High, ${vulns.moderate || 0} Moderate, ${vulns.low || 0} Low).`,
+        evidence: JSON.stringify(vulns, null, 2),
+        analysis: (critical + high) === 0
+          ? (total === 0 ? 'No known vulnerabilities in automation project dependencies.' : 'Only Moderate/Low issues; schedule upgrades.')
+          : 'Run `npm audit` and upgrade the affected packages.',
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -987,16 +1009,34 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   const reportPath = reporter.generateHtmlReport('owasp-enterprise-10-10-report.html');
   const metrics = reporter.getMetrics();
+  const summaryPath = require('path').join(require('path').dirname(reportPath), 'security-summary.json');
+  fs.writeFileSync(summaryPath, JSON.stringify({ metrics, provenance: SecurityReporter.collectProvenance(TARGET_URL), findings: reporter.records }, null, 2));
 
   console.log(`\n======================================================================`);
   console.log(`🎉  SECURITY AUDIT COMPLETED`);
-  console.log(`   Compliance Score: ${metrics.complianceScore}%`);
-  console.log(`   Verified Controls: ${metrics.passCount}/${metrics.totalCount}`);
-  console.log(`   Triaged / Suppressed: ${metrics.suppressedCount}`);
-  console.log(`   Hardening Warnings: ${metrics.warnCount}`);
-  console.log(`   Critical Vulnerabilities: ${metrics.failCount}`);
+  console.log(`   Pass rate: ${metrics.passRate}% (${metrics.passCount}/${metrics.totalCount} passed)`);
+  console.log(`   Execution coverage: ${metrics.coverage}%`);
+  console.log(`   Suppressed (reported separately): ${metrics.suppressedCount}`);
+  console.log(`   Warnings: ${metrics.warnCount}`);
+  console.log(`   Failed controls: ${metrics.failCount} (High/Critical: ${metrics.highCriticalFailCount})`);
+  console.log(`   Execution errors: ${metrics.errorCount}`);
   console.log(`📄 Dashboard exported at: ${reportPath}`);
+  console.log(`📄 JSON summary exported at: ${summaryPath}`);
   console.log(`======================================================================\n`);
+
+  // Quality gate: any failed control or inconclusive control fails the CI step.
+  // Set SECURITY_GATE=high to fail only on High/Critical failures (errors still fail).
+  const gateMode = (process.env.SECURITY_GATE || 'any').toLowerCase();
+  const gateFailures = gateMode === 'high' ? metrics.highCriticalFailCount : metrics.failCount;
+  if (gateFailures > 0 || metrics.errorCount > 0) {
+    console.error(`❌ Security gate failed (mode=${gateMode}): ${gateFailures} failing control(s), ${metrics.errorCount} execution error(s).`);
+    process.exitCode = 1;
+  } else {
+    console.log(`✅ Security gate passed (mode=${gateMode}).`);
+  }
 }
 
-runEnterprise10OutOf10Audit();
+runEnterprise10OutOf10Audit().catch((err) => {
+  console.error('❌ Security audit aborted:', err && err.stack ? err.stack : err);
+  process.exitCode = 2;
+});

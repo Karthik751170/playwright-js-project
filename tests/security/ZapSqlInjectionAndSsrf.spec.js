@@ -1,6 +1,7 @@
 const { test, expect } = require('../../fixtures/zapFixture');
 const herculesConfig = require('../../config/hercules.config');
 const path = require('path');
+const { prepareContext, crawlApp } = require('./helpers/zapScope');
 
 test.describe('OWASP ZAP - SQL Injection & SSRF Targeted Active Scan', () => {
   const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
@@ -23,16 +24,10 @@ test.describe('OWASP ZAP - SQL Injection & SSRF Targeted Active Scan', () => {
 
     // 1. Crawl & Discover pages/endpoints through the ZAP proxy so ZAP learns the target's parameters
     console.log(`[ZAP] Populating site tree via Playwright navigation on: ${TARGET_URL}`);
-    const pathsToSpider = ['/', '/pricing', '/ai'];
-    for (const route of pathsToSpider) {
-      try {
-        console.log(`[ZAP] Visiting: ${TARGET_URL}${route}`);
-        await page.goto(`${TARGET_URL}${route}`, { waitUntil: 'domcontentloaded', timeout: 20000 });
-        await page.waitForTimeout(1500);
-      } catch (e) {
-        console.log(`[ZAP] Notice on ${route}: ${e.message}`);
-      }
-    }
+    const { contextId, hosts } = await prepareContext(TARGET_URL ? zap : zap, TARGET_URL, { includeApi: true });
+    const crawl = await crawlApp(zap, TARGET_URL, { includeApi: true });
+    console.log(`[ZAP] Crawl: ${crawl.urlsInTree} URLs in tree (traditional + AJAX spider + API seeds), AJAX found ${crawl.ajaxResults}.`);
+    expect(crawl.urlsInTree, 'Nothing to attack — crawl produced an almost-empty tree').toBeGreaterThan(5);
 
     // Wait for passive queue to finish initial indexing
     await zap.waitForPassiveScan(30000);
@@ -43,7 +38,7 @@ test.describe('OWASP ZAP - SQL Injection & SSRF Targeted Active Scan', () => {
 
     // 3. Launch Active Scan targeting the endpoints discovered
     console.log(`[ZAP Active Scan] Launching targeted SQLi/SSRF attack fuzzing on ${TARGET_URL}...`);
-    const scanId = await zap.startActiveScan(TARGET_URL, true);
+    const scanId = await zap.startActiveScan(TARGET_URL, true, { contextId, inScopeOnly: true });
     console.log(`[ZAP Active Scan] Scan ID: ${scanId}. Fuzzing parameters for SQL Injection and SSRF...`);
 
     // 4. Wait for Active Scan to complete
@@ -51,7 +46,7 @@ test.describe('OWASP ZAP - SQL Injection & SSRF Targeted Active Scan', () => {
     console.log('[ZAP Active Scan] SQLi and SSRF scan completed.');
 
     // 5. Fetch all alerts and filter for SQLi and SSRF
-    const allAlerts = await zap.getAlerts({ baseUrl: TARGET_URL });
+    const allAlerts = (await zap.getAlerts({})).filter(a => { try { return hosts.map(h=>new URL(h).hostname).includes(new URL(a.url).hostname); } catch(e){ return true; } });
     const sqliAndSsrfFindings = allAlerts.filter((a) => {
       const name = (a.alert || '').toLowerCase();
       return name.includes('sql injection') || name.includes('server side request forgery') || name.includes('ssrf');

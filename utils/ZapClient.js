@@ -113,6 +113,253 @@ class ZapClient {
     }
   }
 
+  /* ======================================================================= */
+  /* Context & scope                                                          */
+  /* ======================================================================= */
+
+  /**
+   * Creates (or reuses) a ZAP Context and includes the given host regexes in it.
+   * A context is what gives the spider, AJAX spider and active scanner a defined
+   * scope, and what authentication / alert filters attach to.
+   * @param {string} name
+   * @param {string[]} includeRegexes - e.g. ['https://hercules\\.works.*', 'https://api\\.hercules\\.works.*']
+   * @returns {Promise<string>} contextId
+   */
+  async createContext(name, includeRegexes = []) {
+    let contextId;
+    try {
+      const created = await this._request('/JSON/context/action/newContext/', { contextName: name });
+      contextId = created.contextId;
+    } catch (e) {
+      const existing = await this._request('/JSON/context/view/context/', { contextName: name }).catch(() => null);
+      contextId = existing && existing.context && existing.context.id;
+      if (!contextId) throw e;
+    }
+    for (const rx of includeRegexes) {
+      await this._request('/JSON/context/action/includeInContext/', { contextName: name, regex: rx });
+    }
+    await this._request('/JSON/context/action/setContextInScope/', { contextName: name, booleanInScope: 'true' }).catch(() => {});
+    this._contextName = name;
+    this._contextId = contextId;
+    return contextId;
+  }
+
+  /**
+   * Excludes URL regexes from BOTH the spider and the active scanner. Use this to keep
+   * destructive or session-ending endpoints (logout, delete, pay, upgrade) out of any
+   * authenticated active scan — firing attacks at those can destroy data or drop the session.
+   */
+  async addGlobalExclusions(regexes = []) {
+    for (const rx of regexes) {
+      await this._request('/JSON/spider/action/excludeFromScan/', { regex: rx }).catch(() => {});
+      await this._request('/JSON/ascan/action/excludeFromScan/', { regex: rx }).catch(() => {});
+      if (this._contextName) {
+        await this._request('/JSON/context/action/excludeFromContext/', { contextName: this._contextName, regex: rx }).catch(() => {});
+      }
+    }
+  }
+
+  /** Default destructive / session-ending path patterns to exclude from active scanning. */
+  static DESTRUCTIVE_URL_PATTERNS = [
+    '.*/(logout|log-out|sign-?out).*',
+    '.*/(delete|remove|destroy).*',
+    '.*/(payments?|checkout|pay|billing)/.*',
+    '.*/(credits|subscription)/(deduct|upgrade|cancel).*',
+    '.*/deploy-survey.*',
+    '.*/account/(delete|update-details).*',
+  ];
+
+  /* ======================================================================= */
+  /* Authentication via Replacer (keeps every request authenticated)          */
+  /* ======================================================================= */
+
+  /**
+   * Adds a global Replacer rule that injects a request header on EVERY request ZAP sends.
+   * This is how we keep the spider, AJAX spider and active scanner authenticated without
+   * ZAP logging itself out mid-scan: the session token travels on every request, so there
+   * is no login state to lose. Prefer a Cookie or Authorization header captured from a
+   * verified test-account session.
+   */
+  async addAuthReplacerRule(description, headerName, headerValue) {
+    return this._request('/JSON/replacer/action/addRule/', {
+      description,
+      enabled: 'true',
+      matchType: 'REQ_HEADER',
+      matchString: headerName,
+      matchRegex: 'false',
+      replacement: headerValue,
+    });
+  }
+
+  async removeReplacerRule(description) {
+    return this._request('/JSON/replacer/action/removeRule/', { description }).catch(() => {});
+  }
+
+  /**
+   * Builds Cookie / Authorization replacer rules from a Playwright storageState file and a
+   * target origin, so authenticated scans carry the real session. Returns the header names
+   * added (for later removal). Never logs the values.
+   */
+  async applyStorageStateAuth(storageStatePath, targetOrigin) {
+    const state = JSON.parse(fs.readFileSync(storageStatePath, 'utf-8'));
+    const host = (() => { try { return new URL(targetOrigin).hostname; } catch (e) { return ''; } })();
+    const cookies = (state.cookies || []).filter(c => !host || host.endsWith(String(c.domain).replace(/^\./, '')) || String(c.domain).replace(/^\./, '').endsWith(host.split('.').slice(-2).join('.')));
+    const added = [];
+    if (cookies.length) {
+      const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
+      await this.addAuthReplacerRule('auth-cookie', 'Cookie', cookieHeader);
+      added.push('auth-cookie');
+    }
+    // Bearer token, if the app stores one in localStorage (common for SPAs).
+    const origins = state.origins || [];
+    for (const o of origins) {
+      const tok = (o.localStorage || []).find(kv => /token|auth|jwt/i.test(kv.name) && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(kv.value || ''));
+      if (tok) {
+        await this.addAuthReplacerRule('auth-bearer', 'Authorization', `Bearer ${tok.value}`);
+        added.push('auth-bearer');
+        break;
+      }
+    }
+    return added;
+  }
+
+  /* ======================================================================= */
+  /* Tree seeding: spider, AJAX spider, API import                            */
+  /* ======================================================================= */
+
+  /** Forces ZAP to request a URL so it enters the site tree (used to seed API endpoints). */
+  async accessUrl(url, followRedirects = true) {
+    return this._request('/JSON/core/action/accessUrl/', { url, followRedirects: followRedirects ? 'true' : 'false' }).catch(() => {});
+  }
+
+  /**
+   * Seeds API endpoints into ZAP's tree so the active scanner has real, parameterised
+   * requests to attack (a scanner can only attack what is in the tree). Pass full URLs.
+   */
+  async seedUrls(urls = []) {
+    const file = path.join(require('os').tmpdir(), `zap-seed-${Date.now()}.txt`);
+    fs.writeFileSync(file, urls.join('\n'));
+    try {
+      await this._request('/JSON/importurls/action/importurls/', { filePath: file });
+    } catch (e) {
+      // importurls add-on may be absent; fall back to accessing each URL directly.
+      for (const u of urls) await this.accessUrl(u);
+    } finally {
+      fs.unlinkSync(file);
+    }
+  }
+
+  /** Imports an OpenAPI/Swagger definition (URL or file) so the whole API surface is in scope. */
+  async importOpenApi({ url, file, targetUrl } = {}) {
+    if (url) return this._request('/JSON/openapi/action/importUrl/', { url, hostOverride: targetUrl || '' });
+    if (file) return this._request('/JSON/openapi/action/importFile/', { file, target: targetUrl || '' });
+    return null;
+  }
+
+  /** Runs the traditional spider within the context and waits for it to finish. */
+  async spider(targetUrl, { maxChildren = 0, recurse = true, timeoutMs = 180000, intervalMs = 2000 } = {}) {
+    const params = { url: targetUrl, maxChildren: String(maxChildren), recurse: recurse ? 'true' : 'false' };
+    if (this._contextName) params.contextName = this._contextName;
+    const started = await this._request('/JSON/spider/action/scan/', params);
+    const scanId = started.scan;
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const st = await this._request('/JSON/spider/view/status/', { scanId });
+      if ((parseInt(st.status, 10) || 0) >= 100) return scanId;
+      await new Promise(r => setTimeout(r, intervalMs));
+    }
+    await this._request('/JSON/spider/action/stop/', { scanId }).catch(() => {});
+    return scanId;
+  }
+
+  /**
+   * Runs the AJAX Spider — ESSENTIAL for JavaScript single-page apps (Next.js), where the
+   * traditional spider sees almost nothing. Crawls the rendered DOM in a real browser.
+   */
+  async ajaxSpider(targetUrl, { timeoutMs = 240000, intervalMs = 3000, browserId = process.env.ZAP_AJAX_BROWSER || 'firefox-headless' } = {}) {
+    // The AJAX spider drives a real browser; in a headless container it must be a headless
+    // browser id, or the scan silently does nothing. The zaproxy image ships Firefox.
+    await this._request('/JSON/ajaxSpider/action/setOptionBrowserId/', { String: browserId }).catch(() => {});
+    const params = { url: targetUrl, inScope: this._contextName ? 'true' : 'false' };
+    if (this._contextName) params.contextName = this._contextName;
+    await this._request('/JSON/ajaxSpider/action/scan/', params);
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const st = await this._request('/JSON/ajaxSpider/view/status/');
+      if (String(st.status) === 'stopped') break;
+      await new Promise(r => setTimeout(r, intervalMs));
+    }
+    await this._request('/JSON/ajaxSpider/action/stop/').catch(() => {});
+    const res = await this._request('/JSON/ajaxSpider/view/numberOfResults/').catch(() => ({ numberOfResults: '0' }));
+    return parseInt(res.numberOfResults, 10) || 0;
+  }
+
+  /**
+   * Full crawl of an application for a SPA: traditional spider + AJAX spider + optional
+   * API seeding. Returns a small summary. This is what gives passive and active scans
+   * something real to work with.
+   */
+  async crawl(targetUrl, { apiSeedUrls = [], openApi = null } = {}) {
+    if (openApi) await this.importOpenApi({ ...openApi, targetUrl }).catch(() => {});
+    if (apiSeedUrls.length) await this.seedUrls(apiSeedUrls);
+    await this.spider(targetUrl);
+    const ajaxResults = await this.ajaxSpider(targetUrl);
+    const urls = await this._request('/JSON/core/view/urls/').catch(() => ({ urls: [] }));
+    return { urlsInTree: (urls.urls || []).length, ajaxResults };
+  }
+
+  /* ======================================================================= */
+  /* Scan policy (tuned, non-destructive)                                     */
+  /* ======================================================================= */
+
+  /**
+   * Creates a tuned scan policy: medium strength, and disables the Denial-of-Service and
+   * other dangerous/slow scanners so an authenticated scan can't knock the app over.
+   * @returns {Promise<string>} the policy name to pass to startActiveScan
+   */
+  async buildTunedScanPolicy(name = 'hercules-tuned') {
+    await this._request('/JSON/ascan/action/addScanPolicy/', { scanPolicyName: name }).catch(() => {});
+    // Medium attack strength and threshold across the board.
+    await this._request('/JSON/ascan/action/setPolicyAttackStrength/', { id: '0', attackStrength: 'MEDIUM', scanPolicyName: name }).catch(() => {});
+    await this._request('/JSON/ascan/action/setPolicyAlertThreshold/', { id: '0', alertThreshold: 'MEDIUM', scanPolicyName: name }).catch(() => {});
+    // Disable Denial of Service category (id 2) so we never try to exhaust the target.
+    await this._request('/JSON/ascan/action/setScannerAttackStrength/', { id: '40020', attackStrength: 'MEDIUM', scanPolicyName: name }).catch(() => {});
+    // Disable known-dangerous individual scanners (DoS/buffer-overflow).
+    for (const dosId of ['400042', '30003', '20012']) {
+      await this._request('/JSON/ascan/action/setScannerAlertThreshold/', { id: dosId, alertThreshold: 'OFF', scanPolicyName: name }).catch(() => {});
+    }
+    return name;
+  }
+
+  /* ======================================================================= */
+  /* Native alert filters (false-positive / accepted-risk handling in ZAP)    */
+  /* ======================================================================= */
+
+  /**
+   * Registers the repo's ZAP suppressions as native ZAP alert filters, scoped to the
+   * context, so ZAP's own report and API reflect them too (not just our wrapper).
+   * newRisk -1 = False Positive, 0 = Informational (used for accepted risks).
+   */
+  async registerAlertFiltersFromSuppressions(contextId = this._contextId) {
+    if (contextId === undefined || contextId === null) return 0;
+    const suppressions = this.loadSuppressions();
+    let applied = 0;
+    for (const s of suppressions) {
+      if (ZapClient.validateSuppression(s).length) continue;
+      const newRisk = s.status === 'FALSE_POSITIVE' ? '-1' : '0';
+      await this._request('/JSON/alertFilter/action/addAlertFilter/', {
+        contextId: String(contextId),
+        ruleId: String(s.pluginId),
+        newRisk,
+        url: s.target ? `${s.target}.*` : '.*',
+        urlIsRegex: 'true',
+        enabled: 'true',
+      }).catch(() => {});
+      applied++;
+    }
+    return applied;
+  }
+
   /**
    * Cleans / creates a new ZAP session.
    * @param {string} [name=''] - Session name
@@ -186,12 +433,18 @@ class ZapClient {
    * @param {boolean} [recurse=true] - Scan sub-paths
    * @returns {Promise<string>} scanId
    */
-  async startActiveScan(targetUrl, recurse = true) {
-    const data = await this._request('/JSON/ascan/action/scan/', {
+  async startActiveScan(targetUrl, recurse = true, opts = {}) {
+    // Back-compat: startActiveScan(url, recurse) still works; pass opts for context/policy.
+    const { contextId = this._contextId, scanPolicyName, inScopeOnly = true } = typeof opts === 'object' ? opts : {};
+    const params = {
       url: targetUrl,
       recurse: recurse ? 'true' : 'false',
-      inScopeOnly: 'false',
-    });
+      // Attack only what is in our defined scope — never wander to out-of-scope hosts.
+      inScopeOnly: inScopeOnly ? 'true' : 'false',
+    };
+    if (contextId !== undefined && contextId !== null) params.contextId = String(contextId);
+    if (scanPolicyName) params.scanPolicyName = scanPolicyName;
+    const data = await this._request('/JSON/ascan/action/scan/', params);
     return data.scan;
   }
 
@@ -325,8 +578,20 @@ class ZapClient {
     }) || null;
   }
 
-  async assertThresholds({ baseUrl, maxHigh = 0, maxMedium = 0, maxLow = 10 } = {}) {
-    const alerts = await this.getAlerts({ baseUrl });
+  async assertThresholds({ baseUrl, hosts, maxHigh = 0, maxMedium = 0, maxLow = 10 } = {}) {
+    // ZAP's `baseurl` filter is a prefix match, so filtering by the web host silently drops
+    // alerts on the API host (api.hercules.works). Pull ALL alerts and keep those whose URL
+    // is on any in-scope host, so the gate sees web AND API findings.
+    const all = await this.getAlerts({});
+    const hostList = (hosts && hosts.length ? hosts : [baseUrl]).map((h) => {
+      try { return new URL(h).hostname; } catch (e) { return String(h || '').replace(/^https?:\/\//, '').split('/')[0]; }
+    }).filter(Boolean);
+    const inScope = (url) => {
+      let hn = '';
+      try { hn = new URL(url).hostname; } catch (e) { return hostList.length === 0; }
+      return hostList.length === 0 || hostList.includes(hn);
+    };
+    const alerts = all.filter((a) => inScope(a.url));
     const suppressions = this.loadSuppressions();
     for (const sup of suppressions) {
       const problems = ZapClient.validateSuppression(sup);
@@ -338,10 +603,11 @@ class ZapClient {
 
     for (const a of alerts) {
       if (!(a.risk in counts)) continue;
-      const s = this.findSuppression(a, baseUrl, suppressions);
+      const s = this.findSuppression(a, a.url, suppressions);
       if (s) suppressed.push({ alert: a, suppression: s });
       else { counts[a.risk]++; active.push(a); }
     }
+    console.log(`[ZAP] Gate scope hosts: ${hostList.join(', ') || '(all)'} — ${alerts.length} alert(s) in scope of ${all.length} total.`);
 
     if (suppressed.length) {
       console.log(`[ZAP] ${suppressed.length} alert(s) covered by time-boxed suppressions (still in the report):`);

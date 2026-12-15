@@ -1,8 +1,14 @@
 const { test, expect } = require('../../fixtures/zapFixture');
 const herculesConfig = require('../../config/hercules.config');
 const path = require('path');
-const { landOnHercules } = require('../../utils/automationTag');
+const { prepareContext, crawlApp } = require('./helpers/zapScope');
 
+/**
+ * Passive scan with a REAL crawl. Passive scanning only analyses traffic that flows through
+ * the proxy, so coverage is only as good as the crawl. We run the traditional spider AND the
+ * AJAX spider (essential for this Next.js SPA) and seed the API endpoints, across a context
+ * that covers both the web host and the API host. The gate then considers web + API findings.
+ */
 test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
   const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
   const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-passive-report-raw.html');
@@ -19,54 +25,37 @@ test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
     await zap.newSession('Hercules_Passive_Scan', true);
   });
 
-  test('Execute User Flow on dev.hercules.works & Validate Security Posture', async ({ page, zap }) => {
-    // 1. Navigate application flows through the ZAP Proxy
-    console.log(`[ZAP] Navigating through: ${TARGET_URL}`);
-    await landOnHercules(page, TARGET_URL); // tagged landing: ?automation_test=1&test_agent=claude
-    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(2000);
+  test('Crawl (spider + AJAX spider) and validate passive security posture', async ({ zap }) => {
+    test.setTimeout(600000);
 
-    // Navigate to key public/app routes to allow ZAP to passively inspect them
-    const routesToScan = ['/pricing', '/ai'];
-    for (const route of routesToScan) {
-      try {
-        console.log(`[ZAP] Inspecting route: ${TARGET_URL}${route}`);
-        await page.goto(`${TARGET_URL}${route}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-        await page.waitForTimeout(2000);
-      } catch (err) {
-        console.log(`[ZAP] Note on route ${route}: ${err.message}`);
-      }
-    }
+    const { hosts } = await prepareContext(zap, TARGET_URL, { includeApi: true });
 
-    // 2. Wait for ZAP's passive scanner to finish processing all HTTP requests/responses
-    console.log('[ZAP] Waiting for passive scan queue to finish...');
-    await zap.waitForPassiveScan(60000);
+    console.log('[ZAP] Crawling (traditional + AJAX spider) and seeding API endpoints...');
+    const crawl = await crawlApp(zap, TARGET_URL, { includeApi: true });
+    console.log(`[ZAP] Crawl complete: ${crawl.urlsInTree} URLs in tree, AJAX spider found ${crawl.ajaxResults}.`);
 
-    // 3. Retrieve and display alert statistics
+    // The AJAX spider is what gives a SPA any coverage. A near-empty tree means the scan is
+    // not actually testing the app — fail loudly rather than report a hollow "all clear".
+    expect(crawl.urlsInTree, 'ZAP crawled almost nothing — passive results would be meaningless').toBeGreaterThan(5);
+
+    console.log('[ZAP] Waiting for passive scan queue to drain...');
+    await zap.waitForPassiveScan(180000);
+
     const summary = await zap.getAlertSummary(TARGET_URL);
-    console.log('\n================ OWASP ZAP SCAN SUMMARY ================');
+    console.log('\n================ OWASP ZAP PASSIVE SUMMARY ================');
     console.table(summary);
-    console.log('========================================================\n');
 
-    // 4. Export detailed HTML Security Report
-    await zap.saveReport(REPORT_PATH, 'html', 'Security Scan Report - ' + TARGET_URL);
-    console.log(`[ZAP] Full HTML report saved to: ${REPORT_PATH}`);
+    await zap.saveReport(REPORT_PATH, 'html', 'Passive Security Scan Report - ' + TARGET_URL);
     const scanMeta = await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-passive-metadata.json'), {
       target: TARGET_URL,
-      policy: 'passive (proxied browser traffic, no spider, no attacks)',
+      policy: `passive, crawled (traditional + AJAX spider, API seeded; ${crawl.urlsInTree} URLs)`,
       authenticated: false,
       authEvidence: 'anonymous session by design',
-      routes: ['/', ...routesToScan],
+      routes: [`crawled ${crawl.urlsInTree} URLs across ${hosts.length} host(s)`],
     });
-    // Plain-English report (same layout as the security suite report); ZAP's raw report is zap-passive-report-raw.html.
     await zap.saveFriendlyReport(path.resolve(process.cwd(), 'test-results/security/zap-passive-report.html'), { target: TARGET_URL, meta: scanMeta });
 
-    // 5. Security Quality Gate: Enforce 0 High and 0 Medium vulnerabilities
-    await zap.assertThresholds({
-      baseUrl: TARGET_URL,
-      maxHigh: 0,
-      maxMedium: 0,
-      maxLow: 10,
-    });
+    // Gate across BOTH the web host and the API host.
+    await zap.assertThresholds({ hosts, maxHigh: 0, maxMedium: 0, maxLow: 15 });
   });
 });

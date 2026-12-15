@@ -23,7 +23,7 @@ jobs:
       contents: read
     steps:
       - name: 📥 Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 🧪 Run Semgrep (free community rulesets)
         # No account/token required; these packs are free and open source.

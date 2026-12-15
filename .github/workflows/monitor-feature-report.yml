@@ -31,7 +31,7 @@ jobs:
           want="${{ github.event.inputs.groups }}"
           if [ -z "$want" ] || echo ",$want," | grep -q ",${{ matrix.group }},"; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pick.outputs.run == 'true'
 
       - uses: actions/setup-node@v4
@@ -80,7 +80,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           pattern: group-*

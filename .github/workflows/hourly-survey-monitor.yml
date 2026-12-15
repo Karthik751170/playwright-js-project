@@ -52,7 +52,7 @@ jobs:
       group: hourly-survey-monitor-${{ matrix.group }}
       cancel-in-progress: false   # never cut a run short; an overlapping run waits
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
@@ -123,7 +123,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:

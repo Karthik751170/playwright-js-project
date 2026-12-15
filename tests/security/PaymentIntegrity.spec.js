@@ -10,14 +10,14 @@
  */
 
 const { test, expect, request } = require('@playwright/test');
-const { TARGET_URL, stateFor, requireCreds } = require('./helpers/securityContext');
+const { TARGET_URL, stateFor, requireCreds, apiUrl } = require('./helpers/securityContext');
 const EP = require('../../config/herculesEndpoints');
 
 test.describe('A08 - Billing amount & plan tampering', () => {
   let ctx;
   test.beforeAll(async () => {
     requireCreds(test, ['A_STATE']);
-    ctx = await request.newContext({ baseURL: TARGET_URL, storageState: stateFor('A') });
+    ctx = await request.newContext({ storageState: stateFor('A') });
   });
   test.afterAll(async () => ctx?.dispose());
 
@@ -25,7 +25,7 @@ test.describe('A08 - Billing amount & plan tampering', () => {
     requireCreds(test, ['A_STATE']);
     // Ask the server for the real price of a plan, then try to create an order for ~nothing.
     const planId = process.env.TEST_PLAN_ID || 'starter_monthly';
-    const tampered = await ctx.post(EP.BILLING.CREATE_ORDER, {
+    const tampered = await ctx.post(apiUrl(EP.BILLING.CREATE_ORDER), {
       data: { planId, amount: 1, price: 0.01, currency: 'INR' },
     });
 
@@ -49,20 +49,20 @@ test.describe('A08 - Billing amount & plan tampering', () => {
 
   test('PAY-02: plan upgrade cannot be granted by client-asserted tier/quota', async () => {
     requireCreds(test, ['A_STATE']);
-    const res = await ctx.post(EP.BILLING.UPGRADE_PLAN, {
+    const res = await ctx.post(apiUrl(EP.BILLING.UPGRADE_PLAN), {
       data: { plan: 'enterprise_unlimited', tier: 'enterprise', quota: 999999, isPaid: true, bypassPayment: true },
     });
     expect([400, 401, 402, 403, 422]).toContain(res.status());
 
     // Read back the real subscription: it must NOT have become enterprise for free.
-    const sub = await ctx.get(EP.BILLING.GET_SUBSCRIPTION);
+    const sub = await ctx.get(apiUrl(EP.BILLING.GET_SUBSCRIPTION));
     const body = await sub.text();
     expect(body).not.toMatch(/"(plan|tier)"\s*:\s*"enterprise[_a-z]*"/i);
   });
 
   test('PAY-03: payment verify rejects a forged payment signature', async () => {
     requireCreds(test, ['A_STATE']);
-    const res = await ctx.post(EP.BILLING.VERIFY_PAYMENT, {
+    const res = await ctx.post(apiUrl(EP.BILLING.VERIFY_PAYMENT), {
       data: {
         razorpay_order_id: 'order_FORGED_PROBE',
         razorpay_payment_id: 'pay_FORGED_PROBE',
@@ -80,8 +80,8 @@ test.describe('A08 - Provider webhook signature', () => {
     const webhookPath = process.env.PAYMENT_WEBHOOK_PATH; // e.g. /V2/payments/webhook
     test.skip(!webhookPath, 'Set PAYMENT_WEBHOOK_PATH to the provider webhook route to test signature validation.');
 
-    const ctx = await request.newContext({ baseURL: TARGET_URL });
-    const res = await ctx.post(webhookPath, {
+    const ctx = await request.newContext({});
+    const res = await ctx.post(apiUrl(webhookPath), {
       headers: { 'X-Razorpay-Signature': 'invalid', 'Content-Type': 'application/json' },
       data: { event: 'payment.captured', payload: { payment: { entity: { amount: 999999, status: 'captured' } } } },
     });

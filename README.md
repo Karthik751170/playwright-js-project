@@ -164,14 +164,13 @@ No single percentage represents overall application security.
 
 ### 📄 Reports for non-technical readers
 
-Every scan produces the same plain-English report layout ([`utils/security/FriendlyReport.js`](utils/security/FriendlyReport.js), wording in [`utils/security/plainEnglish.js`](utils/security/plainEnglish.js)):
+Every scan produces the same scenario report ([`utils/security/FriendlyReport.js`](utils/security/FriendlyReport.js), wording in [`utils/security/plainEnglish.js`](utils/security/plainEnglish.js)), readable by technical and non-technical people:
 
-* **Verdict** in one sentence, plus tiles for *Fix now / Fix soon / Worth improving*
-* **What to do next**: a prioritised to-do list with owners, each item linked to its finding
-* **Findings, explained**: for each issue, *what we found*, *why it matters* and *what to do*, with technical details collapsed for engineers
-* **What we checked and found fine**, grouped into everyday categories
-* **How thorough was this?**: coverage, whether the scan was logged in, and its limits
-* **About this scan** and a short glossary
+* **Header** with target, date, environment, a headline badge (e.g. *0 critical findings*) and key numbers
+* **Needs attention**: every scenario that isn't a clean pass, most important first, with its next step
+* **Scenario cards grouped by OWASP Top 10:2025**, each with **Does / Impact / Expected / Actual** and a **💬 In plain words** line. *Actual* is taken from the real result (status codes, header values, pages). Technical details are collapsed on each card
+* Badges: `PASS`, `FAIL`, `FIX SOON`, `HARDENING`, `RE-RUN` (couldn't be judged), `TRIAGED` (formally accepted), `INFO`
+* **What this run did not cover**, and **About this run** (environment, commit, CI run, tool, method)
 
 | Report | Where |
 |---|---|

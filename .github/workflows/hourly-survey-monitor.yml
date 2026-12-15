@@ -106,7 +106,7 @@ jobs:
 
       - name: Upload screenshots and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: survey-monitor-${{ matrix.group }}-${{ github.run_id }}
           path: |
@@ -147,7 +147,7 @@ jobs:
 
       - name: Upload the HTML report
         id: html
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: monitor-html-report-${{ github.run_id }}
           path: reports/monitor/run/

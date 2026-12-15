@@ -34,6 +34,12 @@ test.describe('OWASP ZAP Active Penetration Scan - Hercules Platform', () => {
     // Export HTML report
     await zap.saveReport(REPORT_PATH, 'html', 'Active Security Scan Report - ' + TARGET_URL);
     console.log(`[ZAP Active Scan] Report saved to: ${REPORT_PATH}`);
+    await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-active-metadata.json'), {
+      target: TARGET_URL,
+      policy: 'active (ZAP default active-scan policy)',
+      authenticated: false,
+      authEvidence: 'anonymous session by design',
+    });
 
     // Quality gate
     await zap.assertThresholds({

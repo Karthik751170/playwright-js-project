@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
+const { landOnHercules } = require('../utils/automationTag');
 
 const authFile = path.join(__dirname, '../.auth/google-karthik.json');
 const storageState = fs.existsSync(authFile) ? authFile : undefined;
@@ -22,6 +23,7 @@ test('Crawl Hercules B2B and Explore Sections', async ({ context, page }) => {
     });
 
     console.log('Navigating to Hercules Homepage...');
+    await landOnHercules(page, 'https://dev.hercules.works'); // tagged landing: ?automation_test=1&test_agent=claude
     await page.goto('https://dev.hercules.works');
     await page.waitForLoadState('networkidle');
 
@@ -55,7 +57,7 @@ test('Crawl Hercules B2B and Explore Sections', async ({ context, page }) => {
         console.log(`OAuth Popup URL: ${popup.url()}`);
         
         const GOOGLE_EMAIL = 'karthik@jupitermeta.io';
-        const GOOGLE_PASSWORD = 'Karthik@8342';
+        const GOOGLE_PASSWORD = (process.env.GOOGLE_PASSWORD || (() => { throw new Error('Set GOOGLE_PASSWORD in your environment; credentials are not stored in the repo.'); })());
         
         console.log(`Filling Google Email: ${GOOGLE_EMAIL}...`);
         const emailInput = popup.getByRole('textbox', { name: 'Email or phone' });

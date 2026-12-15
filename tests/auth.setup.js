@@ -41,8 +41,8 @@ test('authenticate', async ({}) => {
   
   await authPage.waitForLoadState('domcontentloaded');
   
-  const APPLE_EMAIL = process.env.APPLE_EMAIL || 'vanishree408@gmail.com';
-  const APPLE_PASSWORD = process.env.APPLE_PASSWORD || 'Kkill@17';
+  const APPLE_EMAIL = (process.env.APPLE_EMAIL || (() => { throw new Error('Set APPLE_EMAIL in your environment (.env or CI secret); credentials are not stored in the repo.'); })());
+  const APPLE_PASSWORD = (process.env.APPLE_PASSWORD || (() => { throw new Error('Set APPLE_PASSWORD in your environment (.env or CI secret); credentials are not stored in the repo.'); })());
   
   console.log(`Filling Apple ID: ${APPLE_EMAIL}...`);
   const emailInput = authPage.locator('input[id="account_name_text_field"]');

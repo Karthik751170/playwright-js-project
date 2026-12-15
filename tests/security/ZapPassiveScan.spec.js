@@ -1,6 +1,7 @@
 const { test, expect } = require('../../fixtures/zapFixture');
 const herculesConfig = require('../../config/hercules.config');
 const path = require('path');
+const { landOnHercules } = require('../../utils/automationTag');
 
 test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
   const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
@@ -21,6 +22,7 @@ test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
   test('Execute User Flow on dev.hercules.works & Validate Security Posture', async ({ page, zap }) => {
     // 1. Navigate application flows through the ZAP Proxy
     console.log(`[ZAP] Navigating through: ${TARGET_URL}`);
+    await landOnHercules(page, TARGET_URL); // tagged landing: ?automation_test=1&test_agent=claude
     await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
 
@@ -49,6 +51,13 @@ test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
     // 4. Export detailed HTML Security Report
     await zap.saveReport(REPORT_PATH, 'html', 'Security Scan Report - ' + TARGET_URL);
     console.log(`[ZAP] Full HTML report saved to: ${REPORT_PATH}`);
+    await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-passive-metadata.json'), {
+      target: TARGET_URL,
+      policy: 'passive (proxied browser traffic, no spider, no attacks)',
+      authenticated: false,
+      authEvidence: 'anonymous session by design',
+      routes: ['/', ...routesToScan],
+    });
 
     // 5. Security Quality Gate: Enforce 0 High and 0 Medium vulnerabilities
     await zap.assertThresholds({

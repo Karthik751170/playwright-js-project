@@ -8,6 +8,11 @@ const ZAP_API_KEY = process.env.ZAP_API_KEY || '';
  * Extended Playwright test with OWASP ZAP fixture
  */
 const test = base.extend({
+  // Path to a verified storageState for authenticated scans. Unset = anonymous session.
+  // Deliberately separate from Playwright's storageState so a scan is only ever
+  // authenticated when a spec opts in explicitly.
+  zapStorageState: [undefined, { option: true }],
+
   // Provide configured ZapClient
   zap: async ({}, use) => {
     const client = new ZapClient({
@@ -18,7 +23,7 @@ const test = base.extend({
   },
 
   // Custom browser context with ZAP proxy configuration
-  context: async ({ playwright, browser }, use) => {
+  context: async ({ playwright, browser, zapStorageState }, use) => {
     const proxyConfig = {
       server: ZAP_PROXY_URL,
     };
@@ -26,6 +31,7 @@ const test = base.extend({
     const context = await browser.newContext({
       proxy: proxyConfig,
       ignoreHTTPSErrors: true, // ZAP uses dynamic self-signed certificate for HTTPS inspection
+      ...(zapStorageState ? { storageState: zapStorageState } : {}),
     });
 
     await use(context);

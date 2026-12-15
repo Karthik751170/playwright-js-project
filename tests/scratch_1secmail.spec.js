@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const HerculesSignupPage = require('../pages/hercules/HerculesSignupPage');
+const { landOnHercules } = require('../utils/automationTag');
 
 test('Test 1secmail API for Hercules Verification', async ({ context }) => {
     test.setTimeout(120000); // 2 minutes
@@ -14,6 +15,7 @@ test('Test 1secmail API for Hercules Verification', async ({ context }) => {
     // 2. Open Hercules in a new tab and sign up
     const herculesPage = await context.newPage();
     console.log('Navigating to dev.hercules.works...');
+    await landOnHercules(herculesPage, 'https://dev.hercules.works/'); // tagged landing: ?automation_test=1&test_agent=claude
     await herculesPage.goto('https://dev.hercules.works/', { waitUntil: 'domcontentloaded' });
 
     console.log('Clicking Sign Up...');
@@ -22,7 +24,7 @@ test('Test 1secmail API for Hercules Verification', async ({ context }) => {
 
     const signupPage = new HerculesSignupPage(herculesPage);
     await signupPage.signUpWithEmail(tempEmail);
-    await signupPage.createPassword('Karthik@8342');
+    await signupPage.createPassword((process.env.HERCULES_TEST_PASSWORD || (() => { throw new Error('Set HERCULES_TEST_PASSWORD in your environment; credentials are not stored in the repo.'); })()));
     
     console.log('Signup complete on Hercules. Waiting for email via API...');
 

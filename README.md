@@ -93,7 +93,7 @@ Surveys on Super J deploy quality-control and attention-check questions. The fra
 
 ## 🛡️ Automated Security & DAST Testing Framework
 
-The security suite provides **automated Dynamic Application Security Testing (DAST)** and API security verification for staging and development environments.
+The security suite combines a **custom HTTP probe suite**, **Playwright API security gates** and **OWASP ZAP** (anonymous and authenticated passive scans, opt-in active scan) for development and staging environments.
 
 > [!NOTE]
 > This suite provides automated regression checks for CI/CD gating. It does not replace full manual penetration testing or architecture threat modeling.
@@ -128,23 +128,60 @@ The security suite provides **automated Dynamic Application Security Testing (DA
 
 ### 🔒 Target Scoping & Authorization Guard
 
-To prevent accidental active scanning against unauthorized environments, all security scripts enforce target scoping via [`utils/security/ScopeGuard.js`](utils/security/ScopeGuard.js):
+All security scripts enforce target scoping via [`utils/security/ScopeGuard.js`](utils/security/ScopeGuard.js):
 
-* **Allowed Target Domains**: `localhost`, `127.0.0.1`, `*.hercules.works`, `*.superj.app`.
-* **Out-of-Scope Protection**: If an unauthorized domain is supplied, the suite aborts immediately. Custom staging hosts require explicit opt-in (`ALLOW_OUT_OF_SCOPE_TARGET=true`).
+* **Allowed target domains**: `localhost`, `127.0.0.1`, `*.hercules.works`, `*.superj.app`. Anything else aborts unless `ALLOW_OUT_OF_SCOPE_TARGET=true`.
+* **Production protection**: active probes (the custom suite, the Advanced API spec and every run of the ZAP config) are **blocked against `hercules.works`** unless `ALLOW_PRODUCTION_ACTIVE_SCAN=true` is set for that run, which needs written authorisation and an agreed test window.
+* **Authenticated scanning** only runs against approved test environments (`ZAP_AUTH_ALLOWED_HOSTS`, default `dev.hercules.works`, `prod.hercules.works`). Production is always refused.
 
 ---
 
-### 🛡️ Triage & Accepted Risk Suppressions
+### 📊 How results are reported
 
-Known architectural behaviors (e.g. cloud gateway handling of HTTP TRACE) are managed cleanly via [`config/security-suppressions.json`](config/security-suppressions.json) to prevent brittle CI build breaks:
+Every finding has exactly one status:
+
+| Status | Meaning |
+|---|---|
+| `PASS` | Control ran and the target behaved securely |
+| `WARN` | Hardening gap, not an exploitable flaw |
+| `FAIL` | Control ran and found a flaw (severity shown separately) |
+| `SUPPRESSED` | A `WARN`/`FAIL` covered by a valid, unexpired suppression (classified as false positive, accepted risk or deferred remediation) |
+| `ERROR` | Control could not complete (e.g. registry unreachable): **inconclusive, not a pass** |
+| `UNTESTED` | An expected control never reported a result |
+
+Metrics in the report (`reports/security/owasp-enterprise-10-10-report.html` and `security-summary.json`):
+
+* **Pass rate** = `PASS / total`. Suppressed findings are **not** counted as passes.
+* **Execution completion** = controls that reached a verdict (not `ERROR`/`UNTESTED`) / total. This measures whether the run finished, **not** how much of the application is covered.
+* **API authz probe coverage** = catalogued endpoints in `config/herculesEndpoints.js` exercised by an authorization probe (BOLA/JWT/access control) / all catalogued endpoints. Endpoints not yet probed are listed in the JSON summary.
+* **Suppressions by type**: false positives, accepted risks and deferred remediations are counted separately.
+* **Assessment modules**: each of the 16 engines is shown as `COMPLETED`, `SKIPPED`, `ERRORED` or `NO_RESULT`.
+* **Provenance**: environment, assessed origin, commit, CI run, timestamp, runner, scanner, scan policy, ZAP version and authentication state. Authentication state is **observed**, not taken from an environment flag (see below).
+
+No single percentage represents overall application security.
+
+---
+
+### 🛡️ Suppressions (triage)
+
+Suppressions live in [`config/security-suppressions.json`](config/security-suppressions.json) (custom suite, matched by `code`) and [`config/zap-suppressions.json`](config/zap-suppressions.json) (ZAP, matched by `pluginId` + alert name). A suppression is **ignored** unless it has all of:
+
+* `reason`, a non-empty justification
+* `approvedBy`, a named owner. A value starting with `PENDING` is treated as **not approved**.
+* `expiresAt`, a date. Expired suppressions stop applying automatically.
+* `status`: one of `FALSE_POSITIVE`, `ACCEPTED_RISK`, `DEFERRED_REMEDIATION`
+* `target` (recommended), which limits it to one origin, e.g. dev only
+
+High/Critical failures and High-risk ZAP alerts can **never** be suppressed.
 
 ```json
 {
   "suppressions": [
     {
       "code": "A05-TRACE",
-      "reason": "Next.js / GCP gateway returns 500 on TRACE without header reflection. Accepted non-vulnerable behavior.",
+      "target": "https://dev.hercules.works",
+      "reason": "Gateway returns 500 on TRACE without header reflection.",
+      "status": "ACCEPTED_RISK",
       "approvedBy": "SecOps-Team",
       "expiresAt": "2027-08-27"
     }
@@ -154,27 +191,49 @@ Known architectural behaviors (e.g. cloud gateway handling of HTTP TRACE) are ma
 
 ---
 
+### 🕷️ OWASP ZAP
+
+* **Daemon**: `npm run zap:start` runs a pinned ZAP image (2.17.1, by digest) with an **API key required** (`ZAP_API_KEY`), bound to `127.0.0.1` only, with API access limited to private networks. Docker Compose uses a dedicated `security-net` network.
+* **Passive scan** (`npm run test:security:passive`): anonymous browsing through the ZAP proxy.
+* **Authenticated passive scan**:
+  1. `npm run zap:auth:setup` builds a session from `ZAP_AUTH_STORAGE_STATE_B64` (base64 Playwright storage state for a dedicated **test** account) or `ZAP_AUTH_MODE=mailosaur` (provisions a fresh test account).
+  2. It then **proves** the session is logged in: `/V2/account/details` must return 200 JSON with the session **and** be rejected without it. An unverified session is deleted and never used.
+  3. `npm run test:security:passive:auth` re-checks the login through the ZAP proxy, browses logged-in routes (skipping logout, delete, billing and upgrade routes), confirms the session is still valid afterwards, and applies the same gate.
+* **Active scan** (`npm run test:security:active`): manual opt-in only in CI.
+* Each ZAP run writes `test-results/security/zap-*-metadata.json` with environment, origin, commit, CI run, ZAP version, scan policy, visited routes and authentication evidence.
+
+---
+
 ### 🚀 CI/CD Quality Gate & Execution
 
 ```bash
-# Run automated DAST audit across all 16 security engines
-npm run audit:owasp-full
-
-# Run strict Playwright API security assertions
-npm run audit:advanced
-
-# Run stateful session & BOLA security test spec
-npm run test:security:session
-
-# Run targeted SQLi & SSRF fuzzing via Playwright + OWASP ZAP
-npm run test:security:sqli-ssrf
-
-# Start / stop headless OWASP ZAP container
-npm run zap:start
+npm run audit:owasp-full            # Custom 16-module HTTP probe suite (not ZAP)
+npm run audit:advanced             # Playwright API security gates (BOLA, RATE, JWT, BIZ, FILE)
+npm run test:security:session      # Stateful session & BOLA spec
+npm run test:security:sqli-ssrf    # Targeted SQLi & SSRF via ZAP
+npm run zap:start                  # Requires ZAP_API_KEY
+npm run test:security:passive      # Anonymous ZAP passive scan
+npm run zap:auth:setup             # Prepare + verify authenticated session
+npm run test:security:passive:auth # Authenticated ZAP passive scan
 npm run zap:stop
 ```
 
-The GitHub Actions workflow [`.github/workflows/security-ci.yml`](.github/workflows/security-ci.yml) runs on every Pull Request and blocks merges if unsuppressed Critical or High flaws are detected.
+[`.github/workflows/security-ci.yml`](.github/workflows/security-ci.yml) has two jobs:
+
+* **Custom HTTP probe suite + API security gates**: fails on any `FAIL`, `ERROR`, `UNTESTED` or module without a result (`SECURITY_GATE=high` fails only on High/Critical `FAIL`s; errors and untested still fail).
+* **OWASP ZAP scan**: starts ZAP with a per-run masked API key, runs the anonymous passive scan and the authenticated passive scan (when a session source is configured), and records authenticated coverage in the run summary. The active scan runs only on manual dispatch with `zap_active_scan` ticked.
+
+Manual runs (`workflow_dispatch`) let you pick `dev`, `preprod` or `production`; active probes against production still need `allow_production_active_scan`.
+
+**CI secrets / variables**
+
+| Name | Kind | Used for |
+|---|---|---|
+| `TARGET_URL` | secret (optional) | Overrides the environment's base URL |
+| `ZAP_AUTH_STORAGE_STATE_B64` | secret | Authenticated ZAP scan (recommended source) |
+| `ZAP_AUTH_MODE` | variable | `mailosaur` to provision a test account instead |
+| `MAILOSAUR_LOGIN_EMAIL`, `MAILOSAUR_LOGIN_PASSWORD` | secrets | Mailosaur provisioning |
+| `HERCULES_ADMIN_USER`, `HERCULES_ADMIN_PASSWORD` | secrets | Admin flows |
 
 ---
 
@@ -182,18 +241,21 @@ The GitHub Actions workflow [`.github/workflows/security-ci.yml`](.github/workfl
 
 ```
 ├── config/
-│   ├── hercules.config.js              # Environment target configuration
-│   └── security-suppressions.json      # Triaged & accepted risk suppression rules
+│   ├── hercules.config.js              # Environment targets (no credentials; read from env)
+│   ├── security-suppressions.json      # Custom-suite suppressions (owner, reason, expiry required)
+│   └── zap-suppressions.json           # ZAP alert suppressions (same rules)
 ├── fixtures/
 │   └── zapFixture.js                   # Playwright fixture with ZAP proxy routing
 ├── scripts/
-│   └── fullSecuritySuite.js            # Master DAST & Security Regression Audit Script
+│   ├── fullSecuritySuite.js            # Custom 16-module HTTP probe suite
+│   └── zapAuthSetup.js                 # Builds + verifies the authenticated ZAP session
 ├── tests/
 │   ├── security/
 │   │   ├── AdvancedAppSecAudit.spec.js # Native Playwright API security spec
 │   │   ├── StatefulSessionSecurity.spec.js # Mailosaur multi-user session & BOLA spec
 │   │   ├── ZapSqlInjectionAndSsrf.spec.js  # Targeted SQLi & SSRF active fuzzing spec
-│   │   ├── ZapPassiveScan.spec.js      # Passive proxy inspection spec
+│   │   ├── ZapPassiveScan.spec.js      # Anonymous passive proxy inspection spec
+│   │   ├── ZapAuthenticatedPassiveScan.spec.js # Authenticated passive scan (verified session)
 │   │   └── ZapActiveScan.spec.js       # Active penetration fuzzing spec
 │   └── SurveyTest.spec.js              # Autonomous AI-driven survey execution
 └── utils/
@@ -220,11 +282,27 @@ npx playwright install chromium
 
 ### 2. Environment Configuration
 
-Create a `.env` file in root:
+Create a `.env` file in root (git-ignored). **No credentials are stored in the repository.** Scripts that need one fail with a clear message if it is missing.
 ```env
 GROQ_API_KEY=your_groq_api_key
 ENV=dev
 TARGET_URL=https://dev.hercules.works
+
+# Security tooling
+ZAP_API_KEY=generate-a-long-random-value
+ZAP_AUTH_STORAGE_STATE_B64=        # optional: base64 storage state of a dedicated test account
+
+# Test accounts (only for the flows that need them)
+HERCULES_ADMIN_USER=
+HERCULES_ADMIN_PASSWORD=
+HERCULES_TEST_PASSWORD=
+MAILOSAUR_LOGIN_EMAIL=
+MAILOSAUR_LOGIN_PASSWORD=
+MAILOSAUR_SERVER_ID=
+GOOGLE_EMAIL=
+GOOGLE_PASSWORD=
+APPLE_EMAIL=
+APPLE_PASSWORD=
 ```
 
 ### 3. Execution Commands

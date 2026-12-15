@@ -7,7 +7,10 @@
  * Session sources (first one configured wins):
  *   1. ZAP_AUTH_STORAGE_STATE_B64  base64 of a Playwright storageState JSON for a dedicated
  *                                  test account (CI secret). Recommended.
- *   2. ZAP_AUTH_MODE=mailosaur     provisions a fresh test account through the existing
+ *   2. ZAP_AUTH_EMAIL + ZAP_AUTH_PASSWORD
+ *                                  signs in to an EXISTING dedicated test account with email +
+ *                                  password (utils/HerculesEmailAuth.js). Never signs up.
+ *   3. ZAP_AUTH_MODE=mailosaur     provisions a fresh test account through the existing
  *                                  Mailosaur signup flow (needs MAILOSAUR_LOGIN_EMAIL /
  *                                  MAILOSAUR_LOGIN_PASSWORD). Creates a new account each run.
  *
@@ -77,6 +80,27 @@ async function verifySession(statePath) {
   }
 }
 
+async function loginWithPassword() {
+  // Reuse the repo's fixed-account email/password sign-in. It refuses to sign up a new
+  // account and throws if the dashboard does not load.
+  process.env.HERCULES_MONITOR_EMAIL = process.env.ZAP_AUTH_EMAIL;
+  process.env.HERCULES_MONITOR_PASSWORD = process.env.ZAP_AUTH_PASSWORD;
+  process.env.MONITOR_FRESH_ACCOUNT = 'false';
+  const { ensureSignedIn } = require('../utils/HerculesEmailAuth');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await context.newPage();
+    const { method } = await ensureSignedIn(page, { baseUrl: TARGET_URL, log: (m) => console.log(m) });
+    await context.storageState({ path: STATE_PATH });
+    fs.chmodSync(STATE_PATH, 0o600);
+    await context.close();
+    return method;
+  } finally {
+    await browser.close();
+  }
+}
+
 async function provisionWithMailosaur() {
   const { setupMailosaurAccount } = require('../tests/utils/MailosaurSetup');
   const browser = await chromium.launch({ headless: true });
@@ -108,12 +132,15 @@ async function provisionWithMailosaur() {
     JSON.parse(json); // fail fast on a malformed secret
     fs.writeFileSync(STATE_PATH, json, { mode: 0o600 });
     source = 'storage-state secret';
+  } else if (process.env.ZAP_AUTH_EMAIL && process.env.ZAP_AUTH_PASSWORD) {
+    const method = await loginWithPassword();
+    source = `email/password login (${method})`;
   } else if ((process.env.ZAP_AUTH_MODE || '').toLowerCase() === 'mailosaur') {
     await provisionWithMailosaur();
     source = 'mailosaur provisioning';
   } else {
     if (fs.existsSync(STATE_PATH)) fs.unlinkSync(STATE_PATH);
-    writeStatus({ configured: false, verified: false, reason: 'No session source configured (set ZAP_AUTH_STORAGE_STATE_B64 or ZAP_AUTH_MODE=mailosaur).' });
+    writeStatus({ configured: false, verified: false, reason: 'No session source configured (set ZAP_AUTH_EMAIL + ZAP_AUTH_PASSWORD, ZAP_AUTH_STORAGE_STATE_B64, or ZAP_AUTH_MODE=mailosaur).' });
     process.exit(0);
   }
 

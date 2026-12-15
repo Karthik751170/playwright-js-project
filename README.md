@@ -196,7 +196,7 @@ High/Critical failures and High-risk ZAP alerts can **never** be suppressed.
 * **Daemon**: `npm run zap:start` runs a pinned ZAP image (2.17.1, by digest) with an **API key required** (`ZAP_API_KEY`), bound to `127.0.0.1` only, with API access limited to private networks. Docker Compose uses a dedicated `security-net` network.
 * **Passive scan** (`npm run test:security:passive`): anonymous browsing through the ZAP proxy.
 * **Authenticated passive scan**:
-  1. `npm run zap:auth:setup` builds a session from `ZAP_AUTH_STORAGE_STATE_B64` (base64 Playwright storage state for a dedicated **test** account) or `ZAP_AUTH_MODE=mailosaur` (provisions a fresh test account).
+  1. `npm run zap:auth:setup` builds a session from, in order: `ZAP_AUTH_STORAGE_STATE_B64` (base64 Playwright storage state), **`ZAP_AUTH_EMAIL` + `ZAP_AUTH_PASSWORD`** (signs in to an existing dedicated **test** account; never signs up; recommended), or `ZAP_AUTH_MODE=mailosaur` (provisions a fresh test account).
   2. It then **proves** the session is logged in: `/V2/account/details` must return 200 JSON with the session **and** be rejected without it. An unverified session is deleted and never used.
   3. `npm run test:security:passive:auth` re-checks the login through the ZAP proxy, browses logged-in routes (skipping logout, delete, billing and upgrade routes), confirms the session is still valid afterwards, and applies the same gate.
 * **Active scan** (`npm run test:security:active`): manual opt-in only in CI.
@@ -230,7 +230,8 @@ Manual runs (`workflow_dispatch`) let you pick `dev`, `preprod` or `production`;
 | Name | Kind | Used for |
 |---|---|---|
 | `TARGET_URL` | secret (optional) | Overrides the environment's base URL |
-| `ZAP_AUTH_STORAGE_STATE_B64` | secret | Authenticated ZAP scan (recommended source) |
+| `ZAP_AUTH_EMAIL`, `ZAP_AUTH_PASSWORD` | secrets | Authenticated ZAP scan: dedicated test account with a unique password (recommended) |
+| `ZAP_AUTH_STORAGE_STATE_B64` | secret | Authenticated ZAP scan: alternative saved session |
 | `ZAP_AUTH_MODE` | variable | `mailosaur` to provision a test account instead |
 | `MAILOSAUR_LOGIN_EMAIL`, `MAILOSAUR_LOGIN_PASSWORD` | secrets | Mailosaur provisioning |
 | `HERCULES_ADMIN_USER`, `HERCULES_ADMIN_PASSWORD` | secrets | Admin flows |

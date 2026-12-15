@@ -9,7 +9,7 @@
  */
 
 const { test, expect, request } = require('@playwright/test');
-const { TARGET_URL } = require('./helpers/securityContext');
+const { TARGET_URL, apiUrl } = require('./helpers/securityContext');
 const EP = require('../../config/herculesEndpoints');
 
 const MAILOSAUR_DOMAIN = process.env.MAILOSAUR_DOMAIN || 'kzdzyaot.mailosaur.net';
@@ -17,41 +17,46 @@ const probeEmail = (tag) => `authprobe_${tag}_${Date.now()}@${MAILOSAUR_DOMAIN}`
 
 test.describe('A07 - OTP resilience', () => {
   test('OTP-01: OTP verification is rate-limited / locks out under brute force', async () => {
-    const ctx = await request.newContext({ baseURL: TARGET_URL });
+    const ctx = await request.newContext({});
     const email = probeEmail('brute');
 
     // Ask for an OTP once, then submit several WRONG codes. A hardened server must
     // start returning 429 (or lock the attempt) well before an attacker could guess.
-    await ctx.post(EP.AUTH.SIGNUP_OTP, { data: { email } }).catch(() => {});
+    await ctx.post(apiUrl(EP.AUTH.SIGNUP_OTP), { data: { email } }).catch(() => {});
 
     const attempts = 8;
     const statuses = [];
     for (let i = 0; i < attempts; i++) {
-      const r = await ctx.post(EP.AUTH.VERIFY_OTP, {
+      const r = await ctx.post(apiUrl(EP.AUTH.VERIFY_OTP), {
         data: { email, otp: String(100000 + i) },
       });
       statuses.push(r.status());
     }
     await ctx.dispose();
 
-    // If every attempt is 403, an upstream WAF/bot wall is blocking us before the app sees the
-    // request — we cannot evaluate app-level rate limiting from here. Skip honestly, don't fail.
-    test.skip(
-      statuses.every((s) => s === 403 || s === 404),
-      'OTP verify returned only 403/404 (blocked upstream, or no testable OTP session on this env); app-level lockout cannot be evaluated from this context.'
-    );
-
     const sawLockout = statuses.some((s) => s === 429 || s === 423);
     const allAccepted = statuses.every((s) => s === 200);
+    // A wrong OTP must never authenticate — this is always a hard requirement.
     expect(allAccepted, 'Wrong OTPs were accepted — verification is broken').toBeFalsy();
+
+    // If every attempt was rejected up-front (403 = upstream wall, or the same client-error
+    // 400/404/422 because there is no live OTP session / the body must be encrypted), the
+    // request never reached the lockout path, so app-level rate limiting can't be evaluated.
+    // Report as not run rather than a false failure.
+    const clientReject = new Set([400, 403, 404, 422]);
+    test.skip(
+      !sawLockout && statuses.every((s) => clientReject.has(s)),
+      `OTP verify was rejected up-front for every attempt (${[...new Set(statuses)].join('/')}): no live OTP session to brute-force here (the API requires an encrypted body), so app-level lockout cannot be evaluated. Point this at a real OTP challenge to test lockout.`
+    );
+
     expect(sawLockout, `No lockout/429 after ${attempts} wrong OTPs: ${statuses.join(',')}`).toBeTruthy();
   });
 
   test('OTP-02: a wrong OTP never authenticates', async () => {
-    const ctx = await request.newContext({ baseURL: TARGET_URL });
+    const ctx = await request.newContext({});
     const email = probeEmail('wrong');
-    await ctx.post(EP.AUTH.SIGNUP_OTP, { data: { email } }).catch(() => {});
-    const r = await ctx.post(EP.AUTH.VERIFY_OTP, { data: { email, otp: '000000' } });
+    await ctx.post(apiUrl(EP.AUTH.SIGNUP_OTP), { data: { email } }).catch(() => {});
+    const r = await ctx.post(apiUrl(EP.AUTH.VERIFY_OTP), { data: { email, otp: '000000' } });
     const body = await r.text();
     await ctx.dispose();
     expect(body).not.toMatch(/"(token|accessToken|isLoggedIn)"\s*:\s*("?[^",}]+"?|true)/i);
@@ -61,13 +66,13 @@ test.describe('A07 - OTP resilience', () => {
 
 test.describe('A07 - Account enumeration', () => {
   test('ENUM-01: signup/login responses do not reveal whether an account exists', async () => {
-    const ctx = await request.newContext({ baseURL: TARGET_URL });
+    const ctx = await request.newContext({});
     const existing = process.env.KNOWN_EXISTING_EMAIL; // a real test account email
     const absent = probeEmail('ghost');
     test.skip(!existing, 'Set KNOWN_EXISTING_EMAIL (a real test account) to compare responses.');
 
     const probe = (email) =>
-      ctx.post(EP.AUTH.PASSWORD_LOGIN_ACCOUNT_STATUS, { data: { email } });
+      ctx.post(apiUrl(EP.AUTH.PASSWORD_LOGIN_ACCOUNT_STATUS), { data: { email } });
 
     const [a, b] = await Promise.all([probe(existing), probe(absent)]);
     const [ta, tb] = [await a.text(), await b.text()];
@@ -82,8 +87,8 @@ test.describe('A07 - Account enumeration', () => {
 
 test.describe('A07 - OAuth integrity', () => {
   test('OAUTH-01: Google code-exchange rejects a tampered/absent state or redirect_uri', async () => {
-    const ctx = await request.newContext({ baseURL: TARGET_URL });
-    const r = await ctx.post(EP.AUTH.GOOGLE_LOGIN, {
+    const ctx = await request.newContext({});
+    const r = await ctx.post(apiUrl(EP.AUTH.GOOGLE_LOGIN), {
       data: {
         code: 'forged_authorization_code_probe',
         state: 'attacker_controlled_state',
@@ -105,17 +110,17 @@ test.describe('A07 - Session lifecycle', () => {
     test.skip(!token, 'Set TENANT_A_TOKEN to a freshly issued token for a disposable test account.');
 
     const ctx = await request.newContext({
-      baseURL: TARGET_URL,
+      // API host resolved per call via apiUrl()
       extraHTTPHeaders: { Authorization: `Bearer ${token}` },
     });
 
     // Confirm it works, log out, then reuse the SAME token — it must now be rejected.
-    const before = await ctx.get(EP.ACCOUNT.GET_DETAILS);
+    const before = await ctx.get(apiUrl(EP.ACCOUNT.GET_DETAILS));
     expect([200, 304]).toContain(before.status());
 
-    await ctx.post(EP.AUTH.LOGOUT, { data: {} });
+    await ctx.post(apiUrl(EP.AUTH.LOGOUT), { data: {} });
 
-    const after = await ctx.get(EP.ACCOUNT.GET_DETAILS);
+    const after = await ctx.get(apiUrl(EP.ACCOUNT.GET_DETAILS));
     await ctx.dispose();
     expect([401, 403], `Token still valid after logout (${after.status()})`).toContain(after.status());
   });

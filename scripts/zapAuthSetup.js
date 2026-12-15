@@ -31,6 +31,7 @@ const fs = require('fs');
 const path = require('path');
 const { chromium } = require('@playwright/test');
 const herculesConfig = require('../config/hercules.config');
+const apiUrl = herculesConfig.resolveApiUrl;
 const HERCULES_ENDPOINTS = require('../config/herculesEndpoints');
 
 const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
@@ -57,7 +58,7 @@ async function verifySession(statePath) {
   try {
     const authed = await browser.newContext({ storageState: statePath, ignoreHTTPSErrors: true });
     const anon = await browser.newContext({ ignoreHTTPSErrors: true });
-    const url = `${TARGET_URL}${HERCULES_ENDPOINTS.ACCOUNT.GET_DETAILS}`;
+    const url = apiUrl(HERCULES_ENDPOINTS.ACCOUNT.GET_DETAILS);
     const headers = { Accept: 'application/json' };
 
     const a = await authed.request.get(url, { headers, failOnStatusCode: false });

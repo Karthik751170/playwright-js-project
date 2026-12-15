@@ -11,11 +11,11 @@
  */
 
 const { test, expect, request } = require('@playwright/test');
-const { TARGET_URL, stateFor, requireCreds } = require('./helpers/securityContext');
+const { TARGET_URL, stateFor, requireCreds, apiUrl } = require('./helpers/securityContext');
 const EP = require('../../config/herculesEndpoints');
 
 async function readBalance(ctx) {
-  const r = await ctx.get(EP.BILLING.CHECK_BALANCE);
+  const r = await ctx.get(apiUrl(EP.BILLING.CHECK_BALANCE));
   if (!r.ok()) return null;
   const j = await r.json().catch(() => null);
   const n = Number(j?.balance ?? j?.credits ?? j?.data?.balance ?? NaN);
@@ -26,7 +26,7 @@ test.describe('A06 - Credit/reward race conditions', () => {
   let ctx;
   test.beforeAll(async () => {
     requireCreds(test, ['A_STATE']);
-    ctx = await request.newContext({ baseURL: TARGET_URL, storageState: stateFor('A') });
+    ctx = await request.newContext({ storageState: stateFor('A') });
   });
   test.afterAll(async () => ctx?.dispose());
 
@@ -42,7 +42,7 @@ test.describe('A06 - Credit/reward race conditions', () => {
     // Fire the same deduction concurrently. A correct server serialises/idempotency-guards it.
     const results = await Promise.all(
       Array.from({ length: parallel }, () =>
-        ctx.post(EP.BILLING.DEDUCT_CREDITS, { data: { amount: deductAmount, idempotencyKey: 'race-probe-fixed' } })
+        ctx.post(apiUrl(EP.BILLING.DEDUCT_CREDITS), { data: { amount: deductAmount, idempotencyKey: 'race-probe-fixed' } })
       )
     );
     const okCount = results.filter((r) => r.ok()).length;
@@ -63,7 +63,7 @@ test.describe('A06 - Credit/reward race conditions', () => {
     const parallel = 4;
     const results = await Promise.all(
       Array.from({ length: parallel }, () =>
-        ctx.post(EP.SURVEY.DEPLOY_SURVEY_VERSION, { data: { surveyId, version: 1, tier: 'free' } })
+        ctx.post(apiUrl(EP.SURVEY.DEPLOY_SURVEY_VERSION), { data: { surveyId, version: 1, tier: 'free' } })
       )
     );
     const okCount = results.filter((r) => r.ok()).length;

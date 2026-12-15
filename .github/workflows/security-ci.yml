@@ -22,6 +22,10 @@ on:
         description: 'Authorise active probes against production for this run (requires an agreed test window).'
         type: boolean
         default: false
+      allow_production_logged_in_tests:
+        description: 'Run the logged-in tests on production with the two TEST accounts (renames a survey, spends test-account credits, creates payment orders).'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -90,7 +94,19 @@ jobs:
 
       - name: 🛡️ Run Advanced API Security Gates
         if: always()
-        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list
+        run: npx playwright test tests/security/AdvancedAppSecAudit.spec.js --reporter=list,json
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: pw-results/pw-advanced.json
+
+      - name: 🔑 Log in the two test accounts (A and B)
+        if: always()
+        run: node scripts/tenantAuthSetup.js
+        env:
+          TENANT_A_EMAIL: ${{ secrets.TENANT_A_EMAIL }}
+          TENANT_A_PASSWORD: ${{ secrets.TENANT_A_PASSWORD }}
+          TENANT_B_EMAIL: ${{ secrets.TENANT_B_EMAIL }}
+          TENANT_B_PASSWORD: ${{ secrets.TENANT_B_PASSWORD }}
+          ALLOW_PRODUCTION_LOGGED_IN_TESTS: ${{ github.event.inputs.allow_production_logged_in_tests == 'true' && 'true' || 'false' }}
 
       - name: 🔐 Run Authenticated AppSec Suite (BOLA / Auth / Payment / XSS / LLM / Logic)
         if: always()
@@ -101,14 +117,16 @@ jobs:
           tests/security/PaymentIntegrity.spec.js
           tests/security/StoredXssAndLlm.spec.js
           tests/security/BusinessLogicAbuse.spec.js
-          --reporter=list
+          --reporter=list,json
         env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: pw-results/pw-authenticated.json
           # Tests SKIP (not pass) when these are unset. Provide disposable test accounts only.
-          TENANT_A_STATE: ${{ secrets.TENANT_A_STATE }}
-          TENANT_B_STATE: ${{ secrets.TENANT_B_STATE }}
+          # Set by the login step above; a saved-session secret is used only if that step didn't run.
+          TENANT_A_STATE: ${{ env.TENANT_A_STATE || secrets.TENANT_A_STATE }}
+          TENANT_B_STATE: ${{ env.TENANT_B_STATE || secrets.TENANT_B_STATE }}
           TENANT_A_TOKEN: ${{ secrets.TENANT_A_TOKEN }}
           TENANT_A_SURVEY_ID: ${{ secrets.TENANT_A_SURVEY_ID }}
-          KNOWN_EXISTING_EMAIL: ${{ secrets.KNOWN_EXISTING_EMAIL }}
+          KNOWN_EXISTING_EMAIL: ${{ secrets.KNOWN_EXISTING_EMAIL || secrets.TENANT_A_EMAIL }}
           MAILOSAUR_DOMAIN: ${{ secrets.MAILOSAUR_DOMAIN }}
           PAYMENT_WEBHOOK_PATH: ${{ secrets.PAYMENT_WEBHOOK_PATH }}
 
@@ -125,6 +143,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: 📝 Build combined security report (suite checks + API & logged-in tests)
+        if: always()
+        run: >-
+          node scripts/buildSecurityReport.js suite
+          --summary reports/security/security-summary.json
+          --playwright pw-results/pw-advanced.json
+          --playwright pw-results/pw-authenticated.json
+          --out reports/security/owasp-enterprise-10-10-report.html
+
       - name: 📊 Upload custom security report
         uses: actions/upload-artifact@v4
         if: always()
@@ -133,6 +160,8 @@ jobs:
           path: |
             reports/security/owasp-enterprise-10-10-report.html
             reports/security/security-summary.json
+            pw-results/pw-advanced.json
+            pw-results/pw-authenticated.json
           if-no-files-found: warn
           retention-days: 30
 

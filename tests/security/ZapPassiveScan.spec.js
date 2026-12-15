@@ -5,7 +5,7 @@ const { landOnHercules } = require('../../utils/automationTag');
 
 test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
   const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
-  const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-passive-report.html');
+  const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-passive-report-raw.html');
 
   test.beforeAll(async ({ zap }) => {
     const isReady = await zap.isReady();
@@ -51,13 +51,15 @@ test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
     // 4. Export detailed HTML Security Report
     await zap.saveReport(REPORT_PATH, 'html', 'Security Scan Report - ' + TARGET_URL);
     console.log(`[ZAP] Full HTML report saved to: ${REPORT_PATH}`);
-    await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-passive-metadata.json'), {
+    const scanMeta = await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-passive-metadata.json'), {
       target: TARGET_URL,
       policy: 'passive (proxied browser traffic, no spider, no attacks)',
       authenticated: false,
       authEvidence: 'anonymous session by design',
       routes: ['/', ...routesToScan],
     });
+    // Plain-English report (same layout as the security suite report); ZAP's raw report is zap-passive-report-raw.html.
+    await zap.saveFriendlyReport(path.resolve(process.cwd(), 'test-results/security/zap-passive-report.html'), { target: TARGET_URL, meta: scanMeta });
 
     // 5. Security Quality Gate: Enforce 0 High and 0 Medium vulnerabilities
     await zap.assertThresholds({

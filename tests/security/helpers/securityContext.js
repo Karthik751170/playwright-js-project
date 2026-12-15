@@ -18,6 +18,11 @@ const fs = require('fs');
 const herculesConfig = require('../../../config/hercules.config');
 
 const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
+// API calls must go to the API host, not the web host. When the web host is overridden
+// via TARGET_URL, resolveApiUrl still uses the configured core/AI API hosts.
+const API_BASE = herculesConfig.coreApiUrl || TARGET_URL;
+const AI_API_BASE = herculesConfig.aiApiUrl || TARGET_URL;
+const apiUrl = (endpoint) => herculesConfig.resolveApiUrl(endpoint);
 
 function stateFor(which) {
   const p = process.env[`TENANT_${which}_STATE`];
@@ -46,4 +51,4 @@ function requireCreds(test, need) {
   );
 }
 
-module.exports = { TARGET_URL, stateFor, tokenFor, requireCreds };
+module.exports = { TARGET_URL, API_BASE, AI_API_BASE, apiUrl, stateFor, tokenFor, requireCreds };

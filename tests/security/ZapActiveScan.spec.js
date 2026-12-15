@@ -4,7 +4,7 @@ const path = require('path');
 
 test.describe('OWASP ZAP Active Penetration Scan - Hercules Platform', () => {
   const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
-  const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-active-report.html');
+  const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-active-report-raw.html');
 
   test.beforeAll(async ({ zap }) => {
     const isReady = await zap.isReady();
@@ -34,12 +34,14 @@ test.describe('OWASP ZAP Active Penetration Scan - Hercules Platform', () => {
     // Export HTML report
     await zap.saveReport(REPORT_PATH, 'html', 'Active Security Scan Report - ' + TARGET_URL);
     console.log(`[ZAP Active Scan] Report saved to: ${REPORT_PATH}`);
-    await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-active-metadata.json'), {
+    const scanMeta = await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-active-metadata.json'), {
       target: TARGET_URL,
       policy: 'active (ZAP default active-scan policy)',
       authenticated: false,
       authEvidence: 'anonymous session by design',
     });
+    // Plain-English report (same layout as the security suite report); ZAP's raw report is zap-active-report-raw.html.
+    await zap.saveFriendlyReport(path.resolve(process.cwd(), 'test-results/security/zap-active-report.html'), { target: TARGET_URL, meta: scanMeta });
 
     // Quality gate
     await zap.assertThresholds({

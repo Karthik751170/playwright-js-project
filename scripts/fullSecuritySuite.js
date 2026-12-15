@@ -6,6 +6,7 @@ const path = require('path');
 const { execSync } = require('child_process');
 const herculesConfig = require('../config/hercules.config');
 const ScopeGuard = require('../utils/security/ScopeGuard');
+const { resolveApiUrl } = require('../config/hercules.config');
 const SecurityReporter = require('../utils/security/SecurityReporter');
 const HERCULES_ENDPOINTS = require('../config/herculesEndpoints');
 
@@ -867,7 +868,7 @@ async function runEnterprise10OutOf10Audit() {
   ];
 
   for (const b of bolaEndpoints) {
-    const bUrl = `${TARGET_URL}${b.path}`;
+    const bUrl = resolveApiUrl(b.path);
     const forgedToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhdHRhY2tlciIsInRlbmFudElkIjoidW5hdXRob3JpemVkX29yZyJ9.invalid_signature_probe';
     const bRes = await requestUrl(bUrl, {
       method: b.method,
@@ -923,7 +924,7 @@ async function runEnterprise10OutOf10Audit() {
 
   for (const r of rateLimitTargets) {
     const burstCount = 15;
-    const rUrl = `${TARGET_URL}${r.path}`;
+    const rUrl = resolveApiUrl(r.path);
     const burstPromises = Array.from({ length: burstCount }, () =>
       requestUrl(rUrl, {
         method: r.method,
@@ -968,7 +969,7 @@ async function runEnterprise10OutOf10Audit() {
   
   // A. alg: none signature bypass token
   const algNoneToken = `${b64Url({ alg: 'none', typ: 'JWT' })}.${b64Url({ sub: 'admin', role: 'superuser', exp: Math.floor(Date.now() / 1000) + 3600 })}.`;
-  const algNoneRes = await requestUrl(`${TARGET_URL}${HERCULES_ENDPOINTS.ACCOUNT.GET_DETAILS}`, {
+  const algNoneRes = await requestUrl(resolveApiUrl(HERCULES_ENDPOINTS.ACCOUNT.GET_DETAILS), {
     headers: { 'Authorization': `Bearer ${algNoneToken}` },
   });
   const algNoneBlocked = algNoneRes.statusCode === 401 || algNoneRes.statusCode === 403 || algNoneRes.statusCode === 404 || (algNoneRes.statusCode === 200 && !algNoneRes.body.includes('superuser'));
@@ -990,7 +991,7 @@ async function runEnterprise10OutOf10Audit() {
 
   // B. Expired Token Validation
   const expiredToken = `${b64Url({ alg: 'HS256', typ: 'JWT' })}.${b64Url({ sub: 'user_test', exp: Math.floor(Date.now() / 1000) - 7200 })}.tampered_signature_payload`;
-  const expRes = await requestUrl(`${TARGET_URL}${HERCULES_ENDPOINTS.AUTH.SYNC}`, {
+  const expRes = await requestUrl(resolveApiUrl(HERCULES_ENDPOINTS.AUTH.SYNC), {
     headers: { 'Authorization': `Bearer ${expiredToken}` },
   });
   const expBlocked = expRes.statusCode === 401 || expRes.statusCode === 403 || expRes.statusCode === 404 || (expRes.statusCode === 200 && !expRes.body.includes('user_test'));

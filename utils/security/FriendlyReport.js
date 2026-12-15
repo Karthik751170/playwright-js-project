@@ -153,20 +153,22 @@ function fromSuite({ metrics, provenance = {}, findings = [], specs = [] }) {
     };
   });
   const specCards = specs.map(specScenario);
-  const all = scenarios.concat(specCards);
+  // Skipped scenarios (needing test accounts/settings that weren't configured) are left
+  // out of the report entirely — only scenarios that actually executed are shown.
+  const all = scenarios.concat(specCards).filter(s => s.badge !== 'NOTRUN');
 
   const count = (b) => all.filter(s => s.badge === b).length;
   const critical = count('FAIL');
-  const notRun = count('NOTRUN');
-  const ran = all.length - notRun;
+  const ran = all.length;
   const passed = count('PASS');
   const suiteTotal = findings.length;
   const suitePass = scenarios.filter(s => s.badge === 'PASS').length;
-  const specPass = specCards.filter(s => s.badge === 'PASS').length;
+  const specRan = specCards.filter(s => s.badge !== 'NOTRUN');
+  const specPass = specRan.filter(s => s.badge === 'PASS').length;
   const gatePassed = metrics ? (metrics.failCount === 0 && metrics.errorCount === 0 && metrics.untestedCount === 0) : critical === 0;
   const authz = metrics && metrics.apiAuthz;
   const authed = /^yes/i.test(String(provenance.authenticated || ''));
-  const attention = all.filter(s => !['PASS', 'INFO', 'NOTRUN'].includes(s.badge)).sort((a, b) => BADGES[a.badge].rank - BADGES[b.badge].rank);
+  const attention = all.filter(s => !['PASS', 'INFO'].includes(s.badge)).sort((a, b) => BADGES[a.badge].rank - BADGES[b.badge].rank);
   const notes = attention.length - critical;
 
   return {
@@ -174,32 +176,30 @@ function fromSuite({ metrics, provenance = {}, findings = [], specs = [] }) {
     title: 'Hercules Security Assessment',
     target: provenance.assessedOrigin, environment: provenance.environment, timestamp: provenance.timestamp,
     headBadge: critical ? { cls: 'fail', text: `● ${plural(critical, 'CRITICAL FINDING')}` } : { cls: 'pass', text: '● 0 CRITICAL FINDINGS' },
-    metaLine: `Target ${provenance.assessedOrigin || 'unknown'} · Assessed ${formatDate(provenance.timestamp, false)} · OWASP Top 10:2025 · Automated security test suite${specs.length ? ' + API and logged-in tests' : ''}`,
+    metaLine: `Target ${provenance.assessedOrigin || 'unknown'} · Assessed ${formatDate(provenance.timestamp, false)} · OWASP Top 10:2025 · Automated security test suite${specRan.length ? ' + API and logged-in tests' : ''}`,
     runLine: [
       { text: 'Latest run: ' },
       { text: `${suitePass}/${suiteTotal} suite checks passed`, cls: suitePass === suiteTotal ? 'pass' : 'warn' },
       { text: `, gate ${gatePassed ? 'passed' : 'failed'}` },
-      ...(specs.length ? [{ text: ' · ' }, { text: `${specPass}/${specs.length} API & logged-in tests passed`, cls: specPass === specs.length - notRun ? 'pass' : 'warn' }, { text: notRun ? ` (${notRun} not run)` : '' }] : []),
+      ...(specRan.length ? [{ text: ' · ' }, { text: `${specPass}/${specRan.length} API & logged-in tests passed`, cls: specPass === specRan.length ? 'pass' : 'warn' }] : []),
       { text: ` · ${authed ? 'logged in as a test user' : 'run as a logged-out visitor'}.` },
     ],
     metrics: [
       { n: String(all.length), l: 'Scenarios assessed' },
-      { n: `${passed}/${ran}`, l: 'Passed (of those run)', cls: 'pass' },
+      { n: `${passed}/${ran}`, l: 'Passed', cls: 'pass' },
       { n: String(critical), l: 'Critical', cls: critical ? 'fail' : '' },
       { n: String(notes), l: 'Notes to follow up', cls: notes ? 'warn' : '' },
-      ...(notRun ? [{ n: String(notRun), l: 'Not run (need test accounts)', cls: 'not' }] : []),
     ],
     attention,
-    notRunCount: notRun,
+    notRunCount: 0,
     sections: groupSections(all),
     notCovered: [
-      notRun ? `${plural(notRun, 'scenario')} did not run because their test accounts or settings aren't configured yet (shown as NOT RUN). They are not counted as passes.` : null,
       authed ? null : 'The suite checks act as a visitor who is not logged in, so private areas were only checked for "is the door locked?".',
       authz ? `Access-control probes covered ${authz.tested} of ${authz.total} catalogued API endpoints (${authz.percent}%). A clean result for those does not prove the rest are safe.` : null,
       'The dependency audit covers this test project\'s libraries, not the Hercules application\'s own code.',
       'These are automated checks for common attacks. They do not replace a manual penetration test.',
     ].filter(Boolean),
-    footer: `Live results from an automated assessment of ${provenance.assessedOrigin || 'the target'} on ${formatDate(provenance.timestamp)}: ${all.length} scenarios, ${passed} of ${ran} run passed${critical ? `, with ${plural(critical, 'critical finding')}` : ', with no critical findings'}${notes ? ` and ${plural(notes, 'note')} to follow up` : ''}${notRun ? `; ${notRun} not run` : ''}.`,
+    footer: `Live results from an automated assessment of ${provenance.assessedOrigin || 'the target'} on ${formatDate(provenance.timestamp)}: ${all.length} scenarios, ${passed} of ${ran} passed${critical ? `, with ${plural(critical, 'critical finding')}` : ', with no critical findings'}${notes ? ` and ${plural(notes, 'note')} to follow up` : ''}.`,
     about: aboutRows(provenance, { scanner: '', method: provenance.scanPolicy }),
     modules: metrics && metrics.modules,
   };

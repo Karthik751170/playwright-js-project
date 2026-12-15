@@ -47,7 +47,7 @@ test.describe('Hercules Authentication Flow', () => {
     await mailPage.bringToFront();
     
     const mailosaurUtility = new MailosaurUtility(mailPage, mailContext);
-    await mailosaurUtility.login('ferad73521@neowd.com', 'Karthik@8342', serverId);
+    await mailosaurUtility.login('ferad73521@neowd.com', (process.env.MAILOSAUR_LOGIN_PASSWORD || (() => { throw new Error('Set MAILOSAUR_LOGIN_PASSWORD in your environment; credentials are not stored in the repo.'); })()), serverId);
     let newPage = await mailosaurUtility.fetchVerificationLink();
     
     

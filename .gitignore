@@ -14,3 +14,8 @@ scratch/
 *.zip
 *.log
 reports/monitor/
+
+# Playwright trace output can contain typed credentials; never commit it
+scratch/trace_out*/
+*.trace
+Hercules_API_Testing/.auth_session.json

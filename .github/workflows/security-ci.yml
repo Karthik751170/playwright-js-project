@@ -134,8 +134,37 @@ jobs:
           ZAP_URL: http://127.0.0.1:8080
           ZAP_PROXY_URL: http://127.0.0.1:8080
 
+      - name: 🔐 Prepare and verify authenticated session (test environments only)
+        id: zap_auth
+        if: always()
+        run: npm run zap:auth:setup
+        env:
+          ZAP_AUTH_STORAGE_STATE_B64: ${{ secrets.ZAP_AUTH_STORAGE_STATE_B64 }}
+          ZAP_AUTH_MODE: ${{ vars.ZAP_AUTH_MODE }}
+          MAILOSAUR_LOGIN_EMAIL: ${{ secrets.MAILOSAUR_LOGIN_EMAIL }}
+          MAILOSAUR_LOGIN_PASSWORD: ${{ secrets.MAILOSAUR_LOGIN_PASSWORD }}
+
+      - name: 🔍 ZAP authenticated passive scan
+        if: always() && hashFiles('.auth/zap-user.json') != ''
+        run: npm run test:security:passive:auth
+        env:
+          ZAP_URL: http://127.0.0.1:8080
+          ZAP_PROXY_URL: http://127.0.0.1:8080
+
+      - name: 🧾 Record authenticated coverage status
+        if: always()
+        run: |
+          {
+            echo "### Authenticated ZAP coverage"
+            if [ -f test-results/security/zap-auth-status.json ]; then
+              node -e "const s=require('./test-results/security/zap-auth-status.json');console.log('- Configured: '+s.configured+'\n- Verified logged in: '+s.verified+'\n- Detail: '+(s.evidence||s.reason||'n/a'))"
+            else
+              echo "- Not performed (setup did not run)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 💥 ZAP active scan (manual opt-in only)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.zap_active_scan == 'true'
+        if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.zap_active_scan == 'true'
         run: npm run test:security:active
         env:
           ZAP_URL: http://127.0.0.1:8080

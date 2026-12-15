@@ -10,7 +10,7 @@ const { chromium } = require('@playwright/test');
     await page.goto('https://github.com/login');
 
     await page.fill('#login_field', 'Karthik751170');
-    await page.fill('#password', 'Karthik@8342');
+    await page.fill('#password', (process.env.GITHUB_PASSWORD || (() => { throw new Error('Set GITHUB_PASSWORD in your environment; credentials are not stored in the repo.'); })()));
     await page.click('input[type="submit"][name="commit"]');
 
     await page.waitForTimeout(4000);
@@ -55,7 +55,7 @@ const { chromium } = require('@playwright/test');
     console.log(`Final URL: ${createdUrl}`);
 
     // Create Personal Access Token or get HTTPS remote URL
-    const repoRemoteUrl = `https://Karthik751170:Karthik%408342@github.com/Karthik751170/playwright-js-project.git`;
+    const repoRemoteUrl = `https://Karthik751170:${encodeURIComponent(process.env.GITHUB_TOKEN || (() => { throw new Error('Set GITHUB_TOKEN (a fine-grained PAT); never hard-code it.'); })())}@github.com/Karthik751170/playwright-js-project.git`;
     console.log(`Target Remote URL: ${repoRemoteUrl}`);
 
     await browser.close();

@@ -51,7 +51,7 @@ test('Sign-In with Google and Save Session', async ({ context, page }) => {
     await savePopupScreenshot(popup, '1_opened');
     
     const GOOGLE_EMAIL = 'karthik@jupitermeta.io';
-    const GOOGLE_PASSWORD = 'Karthik@8342';
+    const GOOGLE_PASSWORD = (process.env.GOOGLE_PASSWORD || (() => { throw new Error('Set GOOGLE_PASSWORD in your environment; credentials are not stored in the repo.'); })());
     
     console.log(`Filling Google Email: ${GOOGLE_EMAIL}...`);
     const emailInput = popup.getByRole('textbox', { name: 'Email or phone' });

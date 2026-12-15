@@ -51,6 +51,13 @@ test.describe('OWASP ZAP Passive Security Scan - Hercules Platform', () => {
     // 4. Export detailed HTML Security Report
     await zap.saveReport(REPORT_PATH, 'html', 'Security Scan Report - ' + TARGET_URL);
     console.log(`[ZAP] Full HTML report saved to: ${REPORT_PATH}`);
+    await zap.writeScanMetadata(path.resolve(process.cwd(), 'test-results/security/zap-passive-metadata.json'), {
+      target: TARGET_URL,
+      policy: 'passive (proxied browser traffic, no spider, no attacks)',
+      authenticated: false,
+      authEvidence: 'anonymous session by design',
+      routes: ['/', ...routesToScan],
+    });
 
     // 5. Security Quality Gate: Enforce 0 High and 0 Medium vulnerabilities
     await zap.assertThresholds({

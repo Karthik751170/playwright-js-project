@@ -68,11 +68,19 @@ test.describe('🛡️ Advanced Enterprise AppSec & Strict Security Gates', () =
     const responses = await Promise.all(promises);
     const statusCodes = responses.map(res => res.status());
 
-    // Strict Gate: Zero 500 crashes allowed under concurrent load
+    console.log(`[RATE-01] Burst status codes: ${statusCodes.join(', ')}`);
+
+    // Strict Gate 1: no server errors under concurrent load.
     for (const code of statusCodes) {
-      expect(code).not.toBe(500);
-      expect([200, 400, 401, 404, 429]).toContain(code);
+      expect(code, `Server error ${code} under burst`).toBeLessThan(500);
+      // 403 = WAF / gateway rate rule, 429 = application rate limiter.
+      expect([200, 400, 401, 403, 404, 429]).toContain(code);
     }
+
+    // Strict Gate 2: a rate limit must actually trigger. 15 OTP sends to one mailbox
+    // with no throttling at all means signup/OTP abuse is possible.
+    const throttled = statusCodes.filter(c => c === 429 || c === 403).length;
+    expect(throttled, `No throttling (429/403) across ${burstCount} concurrent OTP requests`).toBeGreaterThan(0);
   });
 
   test('JWT-01: Strict JWT Algorithm Confusion (alg: none) Rejection Gate', async ({ request }) => {

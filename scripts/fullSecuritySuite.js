@@ -198,13 +198,22 @@ async function runEnterprise10OutOf10Audit() {
 
   const reporter = new SecurityReporter(TARGET_URL);
   const logFinding = (record) => reporter.logFinding(record);
+  // Every control this suite is expected to report; any that never runs becomes UNTESTED.
+  reporter.expectControls(['A01', 'A02-HSTS', 'A03-CRLF', 'A03-NOSQL', 'A03-SQLI-BLIND', 'A03-SQLI-BOOL', 'A03-SQLI-UNION', 'A05-CSP', 'A05-FILE', 'A05-MIME', 'A05-TRACE', 'A05-XFO', 'A06-SCA', 'A07-COOKIE', 'A09-ERR', 'A10-SSRF', 'BIZ-01', 'BIZ-02', 'BOLA-01', 'CORS-01', 'FILE-01', 'FILE-02', 'JWT-01', 'JWT-02', 'RATE-01', 'SEC-01', 'TLS-01', 'TLS-02']);
+  // API catalogue used to measure how many endpoints the authorization probes exercise.
+  reporter.setEndpointCatalog(SecurityReporter.flattenEndpointCatalog(HERCULES_ENDPOINTS));
+  reporter.provenanceExtra = {
+    scanPolicy: `custom-http-probes (16 modules, active probes, gate=${process.env.SECURITY_GATE || 'any'})`,
+    // Verified rather than taken from an env flag: this suite never loads a session.
+    authenticated: 'no - verified: this suite sends only unauthenticated or forged-token requests',
+  };
 
   const parsedTarget = new URL(TARGET_URL);
 
   // -------------------------------------------------------------------------
   // 1. TLS / SSL Certificate & Protocol Deep Inspection
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 1] Inspecting TLS / SSL Certificate & Ciphers...`);
+  reporter.startModule('[ENGINE 1] Inspecting TLS / SSL Certificate & Ciphers');
   const tlsInfo = await inspectTlsCertificate(parsedTarget.hostname);
   if (tlsInfo.valid) {
     logFinding({
@@ -253,7 +262,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 2. Front-End JavaScript Secret & API Key Token Scanner
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 2] Scanning Frontend JavaScript Bundles for Leaked Secrets...`);
+  reporter.startModule('[ENGINE 2] Scanning Frontend JavaScript Bundles for Leaked Secrets');
   const baseRes = await requestUrl(TARGET_URL);
   const secretScan = await scanJsBundlesForLeakedSecrets(TARGET_URL, baseRes.body);
 
@@ -276,7 +285,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 3. Multi-Vector Fuzzing (Time-Based Blind SQLi, NoSQL Injection, CRLF)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 3] Executing Multi-Vector Advanced Fuzzing...`);
+  reporter.startModule('[ENGINE 3] Executing Multi-Vector Advanced Fuzzing');
   
   // ----------------------------------------------------
   // A. Time-based Blind SQL Injection
@@ -381,7 +390,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 4. Broken Access Control & Protected Endpoints (A01)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 4] Testing Access Control & Internal Endpoints...`);
+  reporter.startModule('[ENGINE 4] Testing Access Control & Internal Endpoints');
   const protectedRoutes = [
     { path: '/ai', label: 'AI Workspace (/ai)' },
     { path: '/dashboard', label: 'Dashboard (/dashboard)' },
@@ -397,6 +406,7 @@ async function runEnterprise10OutOf10Audit() {
     if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 302 || res.statusCode === 307 || res.statusCode === 308) {
       logFinding({
         code: 'A01',
+        endpoint: route.path,
         principle: 'Broken Access Control',
         name: `Restricted Access: ${route.label}`,
         status: 'PASS',
@@ -411,6 +421,7 @@ async function runEnterprise10OutOf10Audit() {
     } else if (res.statusCode === 404) {
       logFinding({
         code: 'A01',
+        endpoint: route.path,
         principle: 'Broken Access Control',
         name: `Hidden Endpoint: ${route.label}`,
         status: 'PASS',
@@ -425,6 +436,7 @@ async function runEnterprise10OutOf10Audit() {
     } else if (res.statusCode === 200) {
       logFinding({
         code: 'A01',
+        endpoint: route.path,
         principle: 'Broken Access Control',
         name: `Client-Side Route Guard: ${route.label}`,
         status: 'PASS',
@@ -442,7 +454,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 5. Cryptographic Transport & HSTS (A02)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 5] Cryptographic Transport & HSTS...`);
+  reporter.startModule('[ENGINE 5] Cryptographic Transport & HSTS');
   const httpUrl = TARGET_URL.replace('https://', 'http://');
   const httpRes = await requestUrl(httpUrl);
   const hsts = baseRes.headers['strict-transport-security'];
@@ -464,7 +476,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 6. Security Misconfigurations & Defensive Headers (A05)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 6] Security Misconfigurations & Defensive Headers...`);
+  reporter.startModule('[ENGINE 6] Security Misconfigurations & Defensive Headers');
   const headers = baseRes.headers;
 
   // CSP
@@ -572,7 +584,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 7. Software Composition Analysis (A06)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 7] Dependency Vulnerability SCA...`);
+  reporter.startModule('[ENGINE 7] Dependency Vulnerability SCA');
   // NOTE: this audits the dependencies of THIS automation project, not the deployed
   // Hercules application. It is reported as such.
   // `npm audit` exits non-zero when vulnerabilities exist, so execSync throws; the
@@ -634,7 +646,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 8. Identification and Cookie Security (A07)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 8] Identification & Cookie Hardening...`);
+  reporter.startModule('[ENGINE 8] Identification & Cookie Hardening');
   const rawSetCookie = baseRes.headers['set-cookie'] || [];
   const cookieList = Array.isArray(rawSetCookie) ? rawSetCookie : [rawSetCookie];
 
@@ -684,7 +696,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 9. Error Handling & Exception Masking (A09)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 9] Error Handling & Exception Masking...`);
+  reporter.startModule('[ENGINE 9] Error Handling & Exception Masking');
   const malformedUrl = `${TARGET_URL}/%c0%ae%c0%ae/error_probe_nonexistent`;
   const errorRes = await requestUrl(malformedUrl);
   const errorBody = errorRes.body.toLowerCase();
@@ -707,7 +719,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 10. SSRF & Open Redirects (A10)
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 10] SSRF & Open Redirects...`);
+  reporter.startModule('[ENGINE 10] SSRF & Open Redirects');
   const redirectProbes = [
     { name: '?redirect parameter', query: '?redirect=https://evil-attacker-site.com', key: 'evil-attacker-site.com' },
     { name: '?url parameter', query: '?url=https://evil-attacker-site.com', key: 'evil-attacker-site.com' },
@@ -739,7 +751,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 11. CORS Security
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 11] Cross-Origin Resource Sharing (CORS)...`);
+  reporter.startModule('[ENGINE 11] Cross-Origin Resource Sharing (CORS)');
   const attackerOrigin = 'https://evil-attacker-website.com';
   const corsRes = await requestUrl(TARGET_URL, {
     headers: { Origin: attackerOrigin },
@@ -766,7 +778,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 12. Broken Object-Level Authorization (BOLA / IDOR) & Multi-Tenant Isolation
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 12] Broken Object-Level Authorization (BOLA / IDOR)...`);
+  reporter.startModule('[ENGINE 12] Broken Object-Level Authorization (BOLA / IDOR)');
   const bolaEndpoints = [
     { name: 'Cross-Tenant Survey Access', path: `${HERCULES_ENDPOINTS.SURVEY.GET_SURVEY_DETAILS}?surveyId=srv_victim_tenant_99812`, method: 'GET' },
     { name: 'Cross-Tenant Audience Report Access', path: HERCULES_ENDPOINTS.ANALYTICS.AUDIENCE_INSIGHTS('srv_victim_tenant_99812'), method: 'GET' },
@@ -789,6 +801,7 @@ async function runEnterprise10OutOf10Audit() {
     const isSecureBola = bRes.statusCode === 401 || bRes.statusCode === 403 || bRes.statusCode === 404 || (bRes.statusCode === 200 && !bRes.body.includes('victim'));
     logFinding({
       code: 'BOLA-01',
+      endpoint: b.path,
       principle: 'Broken Object Level Auth (IDOR)',
       name: `Multi-Tenant Isolation: ${b.name}`,
       status: isSecureBola ? 'PASS' : 'FAIL',
@@ -796,7 +809,7 @@ async function runEnterprise10OutOf10Audit() {
       action: `Sent unauthorized ${b.method} request with forged cross-tenant credentials to: ${bUrl}`,
       rationale: 'Verify that cross-tenant resources cannot be read, modified, or exfiltrated by unauthorized tenant identifiers or tampered tokens (OWASP API #1).',
       expected: 'HTTP 401 (Unauthorized), 403 (Forbidden), 404 (Not Found), or clean SPA guard without data exposure.',
-      actual: `Received HTTP ${bRes.statusCode} ${bRes.statusMessage}. Cross-tenant data exposed: NO.`,
+      actual: `Received HTTP ${bRes.statusCode} ${bRes.statusMessage}. Cross-tenant data exposed: ${isSecureBola ? 'NO' : 'POSSIBLE - investigate'}.`,
       evidence: `Method: ${b.method}\nEndpoint: ${b.path}\nStatus: HTTP ${bRes.statusCode}\nLatency: ${bRes.latencyMs}ms`,
       analysis: isSecureBola ? 'Cross-tenant resource boundaries are strictly enforced.' : 'CRITICAL: BOLA/IDOR vulnerability detected on cross-tenant resource!',
     });
@@ -805,7 +818,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 13. Rate Limiting & Anti-Brute-Force Abuse Controls
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 13] Rate Limiting & Anti-Brute-Force Controls...`);
+  reporter.startModule('[ENGINE 13] Rate Limiting & Anti-Brute-Force Controls');
   const rateLimitTargets = [
     { 
       name: 'Email Signup & Verification OTP Rate Guard', 
@@ -867,7 +880,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 14. JWT Security & Session Lifecycle Cryptography
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 14] JWT Security & Session Lifecycle Cryptography...`);
+  reporter.startModule('[ENGINE 14] JWT Security & Session Lifecycle Cryptography');
   
   // Helper for base64url
   const b64Url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -881,6 +894,7 @@ async function runEnterprise10OutOf10Audit() {
 
   logFinding({
     code: 'JWT-01',
+    endpoint: HERCULES_ENDPOINTS.ACCOUNT.GET_DETAILS,
     principle: 'Cryptographic Session Security',
     name: 'JWT Algorithm Confusion (alg: none) Bypass Probe',
     status: algNoneBlocked ? 'PASS' : 'FAIL',
@@ -902,6 +916,7 @@ async function runEnterprise10OutOf10Audit() {
 
   logFinding({
     code: 'JWT-02',
+    endpoint: HERCULES_ENDPOINTS.AUTH.SYNC,
     principle: 'Cryptographic Session Security',
     name: 'Expired Session Token Rejection & Expiration Enforcement',
     status: expBlocked ? 'PASS' : 'FAIL',
@@ -917,7 +932,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 15. Business Logic & State Manipulation Integrity
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 15] Business Logic & State Manipulation Integrity...`);
+  reporter.startModule('[ENGINE 15] Business Logic & State Manipulation Integrity');
   
   // A. Mass Assignment & Parameter Pollution
   const massAssignUrl = `${TARGET_URL}/?isAdmin=true&role=superuser&plan=enterprise_unlimited&quota=999999`;
@@ -960,7 +975,7 @@ async function runEnterprise10OutOf10Audit() {
   // -------------------------------------------------------------------------
   // 16. File Upload & Media Payload Validation Defenses
   // -------------------------------------------------------------------------
-  console.log(`\n▶ [ENGINE 16] File Upload & Media Payload Validation Defenses...`);
+  reporter.startModule('[ENGINE 16] File Upload & Media Payload Validation Defenses');
   
   // A. Oversized Payload Protection (DoS / Memory Exhaustion Defense)
   const oversizedData = 'X'.repeat(5 * 1024 * 1024); // 5 MB payload
@@ -1015,7 +1030,11 @@ async function runEnterprise10OutOf10Audit() {
   console.log(`\n======================================================================`);
   console.log(`🎉  SECURITY AUDIT COMPLETED`);
   console.log(`   Pass rate: ${metrics.passRate}% (${metrics.passCount}/${metrics.totalCount} passed)`);
-  console.log(`   Execution coverage: ${metrics.coverage}%`);
+  console.log(`   Execution completion (controls reaching a verdict): ${metrics.coverage}%`);
+  console.log(`   Untested controls: ${metrics.untestedCount}`);
+  console.log(`   Suppressed by type: ${metrics.falsePositiveCount} false positive / ${metrics.acceptedRiskCount} accepted risk / ${metrics.deferredCount} deferred`);
+  console.log(`   API authorization probe coverage: ${metrics.apiAuthz.tested}/${metrics.apiAuthz.total} catalogued endpoints (${metrics.apiAuthz.percent}%)`);
+  console.log(`   Modules: ${metrics.modules.map(m => `${m.name.replace(/^\[ENGINE (\d+)\].*/, 'E$1')}=${m.state}`).join(', ')}`);
   console.log(`   Suppressed (reported separately): ${metrics.suppressedCount}`);
   console.log(`   Warnings: ${metrics.warnCount}`);
   console.log(`   Failed controls: ${metrics.failCount} (High/Critical: ${metrics.highCriticalFailCount})`);
@@ -1028,8 +1047,9 @@ async function runEnterprise10OutOf10Audit() {
   // Set SECURITY_GATE=high to fail only on High/Critical failures (errors still fail).
   const gateMode = (process.env.SECURITY_GATE || 'any').toLowerCase();
   const gateFailures = gateMode === 'high' ? metrics.highCriticalFailCount : metrics.failCount;
-  if (gateFailures > 0 || metrics.errorCount > 0) {
-    console.error(`❌ Security gate failed (mode=${gateMode}): ${gateFailures} failing control(s), ${metrics.errorCount} execution error(s).`);
+  const incomplete = metrics.errorCount + metrics.untestedCount + metrics.modules.filter(m => m.state === 'NO_RESULT' || m.state === 'ERRORED').length;
+  if (gateFailures > 0 || incomplete > 0) {
+    console.error(`❌ Security gate failed (mode=${gateMode}): ${gateFailures} failing control(s), ${metrics.errorCount} error(s), ${metrics.untestedCount} untested control(s).`);
     process.exitCode = 1;
   } else {
     console.log(`✅ Security gate passed (mode=${gateMode}).`);

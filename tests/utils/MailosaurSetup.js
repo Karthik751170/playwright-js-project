@@ -9,9 +9,14 @@ async function setupMailosaurAccount(browser) {
     const mailPage = await mailContext.newPage();
     
     // Log into Mailosaur FIRST
-    const serverId = 'kzdzyaot';
+    const serverId = process.env.MAILOSAUR_SERVER_ID || 'kzdzyaot';
     const mailosaurUtility = new MailosaurUtility(mailPage, mailContext);
-    await mailosaurUtility.login('ferad73521@neowd.com', 'Karthik@8342', serverId);
+    const mailosaurEmail = process.env.MAILOSAUR_LOGIN_EMAIL;
+    const mailosaurPassword = process.env.MAILOSAUR_LOGIN_PASSWORD;
+    if (!mailosaurEmail || !mailosaurPassword) {
+        throw new Error('Set MAILOSAUR_LOGIN_EMAIL and MAILOSAUR_LOGIN_PASSWORD (.env or CI secrets); credentials are not stored in the repo.');
+    }
+    await mailosaurUtility.login(mailosaurEmail, mailosaurPassword, serverId);
     
     // Extract exact domain/email from Mailosaur Dashboard
     console.log('[MailosaurSetup] Clicking copy domain button...');

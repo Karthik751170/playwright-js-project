@@ -47,6 +47,45 @@ class ZapClient {
    * Checks whether ZAP API is reachable and responding.
    * @returns {Promise<boolean>}
    */
+  /** Returns the running ZAP version string, or 'unknown'. */
+  async getVersion() {
+    try {
+      const data = await this._request('/JSON/core/view/version/');
+      return (data && data.version) || 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  /**
+   * Writes scan provenance next to the ZAP report so every report states what was
+   * scanned, how, by which ZAP version, and whether a session was really authenticated.
+   */
+  async writeScanMetadata(outputPath, { target, policy, authenticated, authEvidence, routes } = {}) {
+    let commit = process.env.GITHUB_SHA || '';
+    if (!commit) {
+      try { commit = require('child_process').execSync('git rev-parse HEAD', { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch (e) { commit = 'unknown'; }
+    }
+    const meta = {
+      environment: (process.env.ENV || 'dev').toLowerCase(),
+      assessedOrigin: (() => { try { return new URL(target).origin; } catch (e) { return target; } })(),
+      commit,
+      ciRun: process.env.GITHUB_RUN_ID && process.env.GITHUB_REPOSITORY
+        ? `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+        : 'local run',
+      timestamp: new Date().toISOString(),
+      scanner: 'OWASP ZAP',
+      zapVersion: await this.getVersion(),
+      scanPolicy: policy || 'passive',
+      authenticated: Boolean(authenticated),
+      authEvidence: authEvidence || 'none',
+      routes: routes || [],
+    };
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(outputPath, JSON.stringify(meta, null, 2));
+    return meta;
+  }
+
   async isReady() {
     try {
       const data = await this._request('/JSON/core/view/version/');
@@ -235,6 +274,17 @@ class ZapClient {
    * the pluginId (and alert name, if listed) match, the target origin matches the scanned
    * origin, and it has not expired. High-risk alerts are never suppressed.
    */
+  /** Same governance rules as SecurityReporter: owner, reason, expiry and type are mandatory. */
+  static validateSuppression(s) {
+    const problems = [];
+    if (!s.reason || !String(s.reason).trim()) problems.push('missing reason');
+    if (!s.approvedBy || !String(s.approvedBy).trim()) problems.push('missing approvedBy');
+    else if (/^pending/i.test(String(s.approvedBy).trim())) problems.push('approvedBy is still PENDING');
+    if (!s.expiresAt || Number.isNaN(Date.parse(s.expiresAt))) problems.push('missing or invalid expiresAt');
+    if (!['FALSE_POSITIVE', 'ACCEPTED_RISK', 'DEFERRED_REMEDIATION'].includes(s.status)) problems.push('invalid status');
+    return problems;
+  }
+
   findSuppression(alert, baseUrl, suppressions) {
     if (alert.risk === 'High') return null;
     let origin = null;
@@ -242,6 +292,7 @@ class ZapClient {
     const now = Date.now();
     return suppressions.find((s) => {
       if (String(s.pluginId) !== String(alert.pluginId)) return false;
+      if (ZapClient.validateSuppression(s).length) return false;
       if (Array.isArray(s.alerts) && s.alerts.length && !s.alerts.includes(alert.alert)) return false;
       if (s.target) {
         let so = null;
@@ -259,6 +310,10 @@ class ZapClient {
   async assertThresholds({ baseUrl, maxHigh = 0, maxMedium = 0, maxLow = 10 } = {}) {
     const alerts = await this.getAlerts({ baseUrl });
     const suppressions = this.loadSuppressions();
+    for (const sup of suppressions) {
+      const problems = ZapClient.validateSuppression(sup);
+      if (problems.length) console.warn(`[ZAP] Ignoring suppression for plugin ${sup.pluginId}: ${problems.join('; ')}`);
+    }
     const counts = { High: 0, Medium: 0, Low: 0 };
     const suppressed = [];
     const active = [];

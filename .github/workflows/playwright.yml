@@ -51,7 +51,7 @@ jobs:
 
       - name: Upload Test Report Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: report-deploy-free-100-users
           path: |

@@ -135,7 +135,7 @@ jobs:
         run: npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.cyclonedx.json || echo "SBOM generation skipped"
 
       - name: 📦 Upload SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: software-bill-of-materials
@@ -153,7 +153,7 @@ jobs:
           --out reports/security/owasp-enterprise-10-10-report.html
 
       - name: 📊 Upload custom security report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: custom-security-report
@@ -258,7 +258,7 @@ jobs:
         run: npm run zap:stop
 
       - name: 📊 Upload ZAP reports
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: zap-security-reports

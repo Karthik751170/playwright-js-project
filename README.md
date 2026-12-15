@@ -162,6 +162,34 @@ No single percentage represents overall application security.
 
 ---
 
+### 📄 Reports for non-technical readers
+
+Every scan produces the same plain-English report layout ([`utils/security/FriendlyReport.js`](utils/security/FriendlyReport.js), wording in [`utils/security/plainEnglish.js`](utils/security/plainEnglish.js)):
+
+* **Verdict** in one sentence, plus tiles for *Fix now / Fix soon / Worth improving*
+* **What to do next**: a prioritised to-do list with owners, each item linked to its finding
+* **Findings, explained**: for each issue, *what we found*, *why it matters* and *what to do*, with technical details collapsed for engineers
+* **What we checked and found fine**, grouped into everyday categories
+* **How thorough was this?**: coverage, whether the scan was logged in, and its limits
+* **About this scan** and a short glossary
+
+| Report | Where |
+|---|---|
+| Custom probe suite | `reports/security/owasp-enterprise-10-10-report.html` (artifact `custom-security-report`) |
+| ZAP passive / authenticated / active | `test-results/security/zap-*-report.html` (artifact `zap-security-reports`). ZAP's own raw report is kept as `zap-*-report-raw.html` |
+
+Rebuild a report from saved data without re-scanning:
+
+```bash
+node scripts/buildSecurityReport.js suite --summary reports/security/security-summary.json --out report.html
+node scripts/buildSecurityReport.js zap --alerts test-results/security/zap-passive-report-alerts.json \
+  --meta test-results/security/zap-passive-metadata.json --out zap-report.html
+```
+
+To explain a new control or ZAP alert in plain English, add an entry to `plainEnglish.js`; unknown ZAP alerts fall back to ZAP's own description and solution.
+
+---
+
 ### 🛡️ Suppressions (triage)
 
 Suppressions live in [`config/security-suppressions.json`](config/security-suppressions.json) (custom suite, matched by `code`) and [`config/zap-suppressions.json`](config/zap-suppressions.json) (ZAP, matched by `pluginId` + alert name). A suppression is **ignored** unless it has all of:

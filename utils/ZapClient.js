@@ -86,6 +86,24 @@ class ZapClient {
     return meta;
   }
 
+  /**
+   * Writes the plain-English HTML report (same layout as the security suite report) plus the
+   * raw alerts as JSON, so the report can be rebuilt later with scripts/buildSecurityReport.js.
+   * Suppressions are applied with the same rules as the CI gate.
+   */
+  async saveFriendlyReport(outputPath, { target, meta = {} } = {}) {
+    const { render, fromZap } = require('./security/FriendlyReport');
+    const alerts = await this.getAlerts({ baseUrl: target });
+    const suppressions = this.loadSuppressions();
+    const html = render(fromZap(alerts, { assessedOrigin: target, ...meta }, {
+      isSuppressed: (a) => this.findSuppression(a, target, suppressions),
+    }));
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(outputPath, html);
+    fs.writeFileSync(outputPath.replace(/\.html$/, '') + '-alerts.json', JSON.stringify(alerts, null, 2));
+    return outputPath;
+  }
+
   async isReady() {
     try {
       const data = await this._request('/JSON/core/view/version/');

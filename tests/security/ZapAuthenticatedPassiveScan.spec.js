@@ -18,7 +18,7 @@ const HERCULES_ENDPOINTS = require('../../config/herculesEndpoints');
 const TARGET_URL = process.env.TARGET_URL || herculesConfig.baseUrl || 'https://dev.hercules.works';
 const STATE_PATH = path.resolve(process.cwd(), '.auth/zap-user.json');
 const STATUS_PATH = path.resolve(process.cwd(), 'test-results/security/zap-auth-status.json');
-const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-authenticated-passive-report.html');
+const REPORT_PATH = path.resolve(process.cwd(), 'test-results/security/zap-authenticated-passive-report-raw.html');
 const META_PATH = path.resolve(process.cwd(), 'test-results/security/zap-authenticated-passive-metadata.json');
 
 // Never navigate to anything that could log out, delete, pay or change plans.
@@ -84,13 +84,15 @@ test.describe('OWASP ZAP Authenticated Passive Scan - Hercules Platform', () => 
     const summary = await zap.getAlertSummary(TARGET_URL);
     console.table(summary);
     await zap.saveReport(REPORT_PATH, 'html', 'Authenticated Passive Security Scan - ' + TARGET_URL);
-    await zap.writeScanMetadata(META_PATH, {
+    const scanMeta = await zap.writeScanMetadata(META_PATH, {
       target: TARGET_URL,
       policy: 'passive, authenticated (proxied browser traffic, no spider, no attacks)',
       authenticated: true,
       authEvidence,
       routes: visited,
     });
+    // Plain-English report (same layout as the security suite report); ZAP's raw report is zap-authenticated-passive-report-raw.html.
+    await zap.saveFriendlyReport(path.resolve(process.cwd(), 'test-results/security/zap-authenticated-passive-report.html'), { target: TARGET_URL, meta: scanMeta });
 
     await zap.assertThresholds({ baseUrl: TARGET_URL, maxHigh: 0, maxMedium: 0, maxLow: 15 });
   });
